@@ -47,7 +47,7 @@ object StreamErrorProbe {
         try {
             val c = client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
             val req = Request.Builder().url(url)
-                .header("User-Agent", "Ooustream/1.0 (Mobile)")
+                .header("User-Agent", StreamingDataFactories.vlcUserAgent)
                 .header("Range", "bytes=0-1")
                 .build()
             c.newCall(req).execute().use { Outcome.Http(it.code, it.header("Content-Type")) }

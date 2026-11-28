@@ -16,7 +16,7 @@ Native Kotlin/Leanback IPTV app for Android TV (Fire TV Stick primary target).
 - **Tech**: Kotlin 2.2 (KSP2, Hilt 2.57, Room 2.7), Compose for TV (Home, Movies, Series, Live TV screens since v5.2.0), Leanback, Media3 1.10.0 ExoPlayer, local FFmpeg video+audio extension (built from PR #1591), Hilt, Room, Retrofit, Coil
 - **Min SDK**: 23 | **Target SDK**: 36 | **compileSdk**: 36 | **AGP**: 8.7.3
 - **Theme**: Dark TV (#0A0A0A bg), gold focus (#FFC107), corner brackets
-- **Current Version**: 5.3.0 (versionCode 120)
+- **Current Version**: 5.3.1 (versionCode 121)
 
 > ⚠️ **`update.json` is now a SUPPORT contract, not just the OTA manifest.** The
 > customer portal's AI support assistant fetches it live
@@ -599,7 +599,15 @@ Fire TV Stick has 1GB RAM. Total feature overhead: ~3-6MB. Audio-only mode saves
 
 ## Version Release History
 
-- **v5.3.0 (versionCode 120, built 2026-11-28) — libVLC is the fullscreen player; mt8695 HEVC on hardware;
+- **v5.3.1 (versionCode 121, 2026-11-28) — the VLC player names itself on stream requests.** The CRM Live
+  page (`ooustream-crm` `live/page.tsx` `fmtPlayer`) reads each connection's User-Agent as "OOUStream <version> ·
+  <platform>" from `Ooustream/<ver> (<platform>; …)`. Classic sends `StreamingDataFactories.userAgent`
+  (`… (Android TV; ExoPlayer)`); libVLC sent its default `VLC/3.0.25 LibVLC/3.0.25`, so 5.3.0 rows showed no app or
+  version. Now `StreamingDataFactories.vlcUserAgent` = `Ooustream/<ver> (Android TV; VLC)`, set by `VlcEngine` on the
+  instance (`LibVLC.setUserAgent`) AND per media (`:http-user-agent=`); `StreamErrorProbe` sends it too (was
+  "Ooustream/1.0 (Mobile)"). 5.3.0 installs keep showing `VLC/3.0.25` until they update.
+
+- **v5.3.0 (versionCode 120, released 2026-11-28) — libVLC is the fullscreen player; mt8695 HEVC on hardware;
   Live TV no-preview card.** (A standalone 5.2.7 for the mt8695 fix was built and dropped the same morning; its
   content is in here.) Plan: `~/.claude/plans/swift-mapping-dongarra-of-0b9cdb4c-a33f-4905-a6b9-1c28e8390dcf.md`,
   results: `tasks/todo.md`.

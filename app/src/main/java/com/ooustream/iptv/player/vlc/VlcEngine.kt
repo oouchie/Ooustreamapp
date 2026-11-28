@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.ooustream.iptv.player.StreamingDataFactories
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
@@ -72,6 +73,8 @@ class VlcEngine(
         private set
 
     init {
+        // Our name on every stream request (libVLC's default is "VLC/3.0.25 LibVLC/3.0.25").
+        libVlc.setUserAgent("Ooustream", StreamingDataFactories.vlcUserAgent)
         // Explicit device = stereo PCM + no encoded-output detection. Must be set on every
         // MediaPlayer; it is not an instance option.
         val ok = player.setAudioOutputDevice(AUDIO_DEVICE_STEREO)
@@ -100,6 +103,7 @@ class VlcEngine(
         // MediaCodec first, libVLC's software decoders after it (":codec=mediacodec_ndk,all").
         media.setHWDecoderEnabled(true, false)
         media.addOption(":http-reconnect")
+        media.addOption(":http-user-agent=${StreamingDataFactories.vlcUserAgent}")
         if (!live && startPositionMs > 0) {
             media.addOption(":start-time=${startPositionMs / 1000}")
         }

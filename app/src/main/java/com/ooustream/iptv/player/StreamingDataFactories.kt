@@ -25,6 +25,13 @@ object StreamingDataFactories {
     val userAgent: String = "Ooustream/${BuildConfig.VERSION_NAME} (Android TV; ExoPlayer)"
 
     /**
+     * The VLC player's User-Agent, same shape as [userAgent]. The CRM's live page reads the
+     * stream UA as "OOUStream <version> · <platform>"; without this libVLC sent its default
+     * "VLC/3.0.25 LibVLC/3.0.25" and the CRM showed no app name or version (5.3.0).
+     */
+    val vlcUserAgent: String = "Ooustream/${BuildConfig.VERSION_NAME} (Android TV; VLC)"
+
+    /**
      * Configured DefaultExtractorsFactory. Call per-player — `DefaultExtractorsFactory`
      * holds per-instance state (seek tables, etc.) so a shared singleton is unsafe.
      *
