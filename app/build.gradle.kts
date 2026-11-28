@@ -19,8 +19,8 @@ android {
         applicationId = "com.ooustream.iptv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 119
-        versionName = "5.2.6"
+        versionCode = 120
+        versionName = "5.3.0"
 
         // TMDB API key for poster quality fallback
         val localPropsFile = rootProject.file("local.properties")
@@ -156,6 +156,10 @@ dependencies {
     // edge-case H.264, VC-1, MPEG-2) now run inside ExoPlayer's renderer chain.
     // See tasks/v3.6.0-ffmpeg-video-extension.md for the full rationale.
     implementation(files("libs/media3-decoder-ffmpeg-1.10.0-ooustream.aar"))
+
+    // libVLC — engine of the fullscreen player (player/vlc/). The Media3 player above stays as
+    // "Classic" (previews, MultiView, and the Settings fallback). R8 keep rule: proguard-rules.pro.
+    implementation(libs.libvlc.all)
 
     // Image Loading
     implementation(libs.coil)

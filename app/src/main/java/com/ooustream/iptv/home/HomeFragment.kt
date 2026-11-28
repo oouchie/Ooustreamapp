@@ -1155,7 +1155,7 @@ class HomeFragment : Fragment(), KeyEventHandler {
                         }
 
                         sportsBanner.setOnClickListener {
-                            val fragment = OoustreamPlaybackFragment.newInstance(
+                            val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                                 streamUrl = event.streamUrl,
                                 contentType = ContentType.LIVE,
                                 streamId = event.channelId.toString(),
@@ -1423,7 +1423,7 @@ class HomeFragment : Fragment(), KeyEventHandler {
         ChannelListHolder.channels = liveStreams
         ChannelListHolder.currentIndex = idx
 
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = url,
             contentType = ContentType.LIVE,
             streamId = channel.channelId.toString(),
@@ -1887,7 +1887,7 @@ class HomeFragment : Fragment(), KeyEventHandler {
         // Rebuilt from current credentials — see HomeViewModel.resumeStreamUrl.
         val streamUrl = viewModel.resumeStreamUrl(item) ?: return
 
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = streamUrl,
             contentType = contentType,
             streamId = item.streamId,
@@ -1922,7 +1922,7 @@ class HomeFragment : Fragment(), KeyEventHandler {
             }
             "live" -> {
                 // Navigate to playback for live content
-                val fragment = OoustreamPlaybackFragment.newInstance(
+                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                     streamUrl = "",
                     contentType = ContentType.LIVE,
                     streamId = item.streamId.toString(),
@@ -1959,7 +1959,7 @@ class HomeFragment : Fragment(), KeyEventHandler {
                 progress = progress
             ) { forceBeginning ->
                 if (view == null || !isAdded || isDetached) return@showIfNeeded
-                val fragment = OoustreamPlaybackFragment.newInstance(
+                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                     streamUrl = streamUrl,
                     contentType = ContentType.VOD,
                     streamId = streamId,

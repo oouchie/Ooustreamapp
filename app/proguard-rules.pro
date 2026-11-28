@@ -45,8 +45,11 @@
 -keep class org.jellyfin.** { *; }
 -keep class androidx.media3.decoder.ffmpeg.** { *; }
 
-# v3.7.0: libVLC removed entirely. FFmpeg video extension inside ExoPlayer
-# now handles HEVC Main 10 / edge-case software decode. See tasks/v3.6.0-ffmpeg-video-extension.md.
+# libVLC (fullscreen engine, player/vlc/). libvlcjni.so resolves Java classes BY NAME in JNI_OnLoad
+# (FindClass on IMedia$Slave and friends). If R8 strips or renames them the process exits with
+# JNI_ERR on first use — that was every "VLC crash" from v3.5.6 to v3.5.10. Never narrow this rule.
+-keep class org.videolan.** { *; }
+-keep interface org.videolan.** { *; }
 
 # Hilt
 -keep class dagger.hilt.** { *; }

@@ -69,7 +69,7 @@ class VodDetailFragment : Fragment() {
             context = requireContext(),
             progress = if (fromStart) null else viewModel.watchProgress.value
         ) { resumeDeclined ->
-            val fragment = OoustreamPlaybackFragment.newInstance(
+            val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                 streamUrl = streamUrl,
                 contentType = ContentType.VOD,
                 streamId = vodId.toString(),
@@ -199,7 +199,7 @@ class VodDetailFragment : Fragment() {
                 context = requireContext(),
                 progress = viewModel.watchProgress.value
             ) { forceBeginning ->
-                val fragment = OoustreamPlaybackFragment.newInstance(
+                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                     streamUrl = streamUrl,
                     contentType = ContentType.VOD,
                     streamId = vodId.toString(),

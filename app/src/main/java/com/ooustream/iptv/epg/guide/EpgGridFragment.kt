@@ -634,7 +634,7 @@ class EpgGridFragment : Fragment(), KeyEventHandler {
         // Re-select this channel on back-return (the view is recreated; the instance survives).
         pendingRestoreStreamId = row.channel.streamId
         stopPreview()
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = viewModel.buildStreamUrl(row.channel.streamId),
             contentType = ContentType.LIVE,
             streamId = row.channel.streamId.toString(),

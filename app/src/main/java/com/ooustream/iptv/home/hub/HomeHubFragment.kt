@@ -145,7 +145,7 @@ class HomeHubFragment : Fragment(), com.ooustream.iptv.common.compose.SidebarGat
             ResumePlaybackHelper.showIfNeeded(requireContext(), progress) { forceBeginning ->
                 if (!isAdded) return@showIfNeeded
                 push(
-                    OoustreamPlaybackFragment.newInstance(
+                    com.ooustream.iptv.player.PlayerLauncher.newInstance(
                         streamUrl = viewModel.buildVodStreamUrl(id, ext?.takeIf { it.isNotBlank() } ?: "mp4"),
                         contentType = ContentType.VOD,
                         streamId = id.toString(),
@@ -173,7 +173,7 @@ class HomeHubFragment : Fragment(), com.ooustream.iptv.common.compose.SidebarGat
         }
         ChannelListHolder.currentIndex = all.indexOfFirst { it.channelId == channel.channelId }.coerceAtLeast(0)
         push(
-            OoustreamPlaybackFragment.newInstance(
+            com.ooustream.iptv.player.PlayerLauncher.newInstance(
                 streamUrl = viewModel.buildLiveStreamUrl(channel.channelId),
                 contentType = ContentType.LIVE,
                 streamId = channel.channelId.toString(),
@@ -192,7 +192,7 @@ class HomeHubFragment : Fragment(), com.ooustream.iptv.common.compose.SidebarGat
             else -> ContentType.VOD
         }
         push(
-            OoustreamPlaybackFragment.newInstance(
+            com.ooustream.iptv.player.PlayerLauncher.newInstance(
                 streamUrl = url,
                 contentType = type,
                 streamId = item.streamId,

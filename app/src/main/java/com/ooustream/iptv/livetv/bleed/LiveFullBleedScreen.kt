@@ -97,7 +97,9 @@ fun LiveFullBleedScreen(
     onFirstCategory: (Boolean) -> Unit,
     onTune: (LiveStream) -> Unit,
     onOpen: (LiveStream, List<LiveStream>) -> Unit,
-    onFavorite: (LiveStream) -> Unit
+    onFavorite: (LiveStream) -> Unit,
+    /** No video plays behind the list on this device (1GB sticks): show a card in its place. */
+    previewOff: Boolean = false
 ) {
     val categories by viewModel.categories.collectAsState()
     val channels by viewModel.channels.collectAsState()
@@ -332,6 +334,19 @@ fun LiveFullBleedScreen(
             }
         }
 
+        // Without a preview the area right of the list was empty, which read as broken (Tanika
+        // Wyatt, AFTSSS, 2026-11-13). Never focusable: the cursor stays on the list.
+        if (previewOff) {
+            shown?.let { ch ->
+                Box(
+                    Modifier.fillMaxSize().padding(start = 390.dp, top = 70.dp, end = 30.dp, bottom = 150.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    NoPreviewCard(ch)
+                }
+            }
+        }
+
         shown?.let { ch ->
             InfoLine(
                 channel = ch,
@@ -426,6 +441,33 @@ private fun ChannelRow(
             }
             if (favorite) Text("★", fontSize = 13.sp, color = Accent)
         }
+    }
+}
+
+@Composable
+private fun NoPreviewCard(channel: LiveStream) {
+    val name = remember(channel.name) { ChannelNameParser.parseForDisplay(channel.name).name.ifBlank { channel.name } }
+    Column(
+        Modifier.width(420.dp).clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = 0.06f))
+            .padding(horizontal = 28.dp, vertical = 26.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            Modifier.size(width = 132.dp, height = 88.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF1A1A1A)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(name.take(3).uppercase(), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            channel.streamIcon?.takeIf { it.isNotBlank() }?.let {
+                AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().background(Color(0xFF1A1A1A)).padding(8.dp))
+            }
+        }
+        Text(name, fontFamily = Grotesk, fontSize = 22.sp, color = Color.White, textAlign = TextAlign.Center,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("Press OK to watch", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Accent)
+        Text("Live preview is off on this device to keep it running smoothly.", fontSize = 12.sp, color = Muted,
+            textAlign = TextAlign.Center)
     }
 }
 

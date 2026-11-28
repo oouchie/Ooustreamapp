@@ -1,3 +1,91 @@
+# 2026-11-23 — VLC (libVLC) as the default fullscreen player; current player kept as "Classic"
+
+Branch `feat/vlc-engine`. Approved plan: `~/.claude/plans/swift-mapping-dongarra-of-0b9cdb4c-a33f-4905-a6b9-1c28e8390dcf.md`.
+Owner decisions: fullscreen only (previews / MultiView / trailer stay on ExoPlayer); Classic stays as a
+Settings switch, no automatic mid-title switching; default on + kill switch in `update.json`;
+mt8695 / mt8167 default to Classic until one is tested (`classic_hardware`).
+Why: the provider says VLC is the best player for its content. NOT yet verified on our sticks: M0 measures it.
+
+## M0 — spike and numbers (stop and report to the owner before M1)
+- [x] `libvlc-all:3.7.7` (2026-10-01; 3.7.8 was hours old) in `libs.versions.toml` + `app/build.gradle.kts`.
+      Checked in the AAR: minSdk 17, sha1 matches Maven Central, no consumer R8 rules, native libs
+      arm64 52.8MB raw / armeabi-v7a 38.6MB raw (libvlc.so + libc++_shared.so + libvlcjni.so).
+- [x] R8: `-keep class org.videolan.** { *; }` (+ interfaces) in `proguard-rules.pro`.
+- [x] `player/vlc/VlcEngine.kt` (options, stereo PCM device, attach/play/stop/release, tracks, stats).
+- [x] `player/vlc/VlcPlaybackFragment.kt` (plain Fragment, controls bar, keys, zap, measurement HUD on MENU).
+      No progress saves, banner/EPG, stall recovery or error messages yet.
+- [x] Hidden entry `ooustream://playtest/{live|vod|series}/{id}?engine=vlc|classic&ext=mkv&v=1`.
+- [x] `assembleRelease` clean (R8). APK: arm64-v8a 73.8MB (was 18.4MB), armeabi-v7a 57.7MB (was 17.0MB).
+      Under the 400MB OTA cap. The `libvlc-all:3.7.7` AAR reports itself as libVLC `3.0.25 Vetinari`.
+- [x] Test link also resolves by name: `playtest/find/series?q=ted+lasso&s=3&e=4`, `playtest/find/vod?q=…&p=4k`
+      (`p` = name prefix; search strips the "4K:" tag). adb: do NOT backslash-escape `&` inside single quotes.
+- [x] .84 (AFTKRT mt8696, release build, 2026-11-23), VLC vs Classic, same titles:
+      | Test | VLC | Classic |
+      |---|---|---|
+      | FOX 5 live (720p60 AVC + AC3 5.1), link → first frame | 1.7s | 2.3s |
+      | Zap ×4 (key sent → first frame, incl. ~0.7s adb) | 1.4–2.0s | 1.2–1.5s |
+      | Inconceivable 1080p 21.5 Mbps (vod 171339), link → first frame | 3.3s | 2.0s |
+      | same, PSS at 2 min | 193MB flat (Java 8MB) | 277MB rising (Java 106MB) |
+      | Ted Lasso S3E4 (episode 1224119, mkv, 1080p AVC + DTS 6ch, 44 subs, 16–30 Mbps), 5 min | no stall, lost=0, PSS 104–127MB | no stall, PSS 171–192MB |
+      | same, 3 jumps of +10 min | playing again within ~3s each | playing again within 15s check each |
+      | 4K Black and Blue (HEVC, over-declared level) | OMX.MTK HEVC hardware, 8 late frames / 54s | (not re-run today; fixed in v4.2.5) |
+      | 4KDV Back to the Future (vod 85269, 60–88 Mbps) | OMX.MTK HEVC hardware, hdrType=5, no rewrite needed; first frame 5–10s; network-bound on .84 | (not re-run today; v4.2.4 rewrite) |
+      Decoder: `mediacodec_ndk` → `OMX.MTK.VIDEO.DECODER.AVC/HEVC` in every run. Audio: libVLC picks
+      **OpenSL ES** on Amazon devices (`aout=opensles`), output `s16l 48000 Hz Stereo`, AC3/DTS decoded by
+      libavcodec and mixed down (`simple_channel_mixer`) → no passthrough possible on Fire OS.
+      `setAudioOutputDevice("stereo")` only matters where AudioTrack is used (Ooustick: unverified).
+      Exit: `stop()` 572ms on the main thread. 0 crashes / ANRs in all runs.
+- [ ] **Seen once, not reproduced (1 of ~20 starts):** first play after install, live: `decoded=1 shown=0`,
+      no audio, bytes stopped at 1,056KB for 15s. No vout was opened. 6/6 later cold starts fine. The M1
+      watchdog (`readBytes` static / `displayedPictures` static) must cover it either way.
+- [ ] NOT done: Ooustick (.129/.222 not answering), .82 (not answering), mt8695; subtitles on screen;
+      radio; 1080i; catch-up/timeshift length; a provider-dead title; one-connection account; picture and
+      both-ears sound judged by a person (screencap cannot see the hardware video layer).
+- [ ] Report the numbers. Go / no-go is the owner's.
+
+**2026-11-27: owner said "let's finish the VLC work" = go.** The design-review parity list was never
+copied here; rebuilt from Classic (`OoustreamPlaybackFragment.kt`, `OoustreamPlaybackGlue.kt`) below.
+
+## M1 — Live TV (in `player/vlc/VlcPlaybackFragment.kt`)
+- [x] Keys = Classic glue: UP/CH+ = channel −1, DOWN/CH− = +1 (bar hidden); OK shows bar / confirms zap list;
+      MENU = Stream Info; CAPTIONS = CC; modal overlays get every key except BACK; BACK closes picker → bar → binge → leave
+- [x] Zap list (`ChannelZapOverlay`) + 300ms debounced tune; identity follows the player (`streamUrl` etc.)
+- [x] Channel banner + bar EPG (`EpgCacheRepository` + `SmartEpgFiller`), live progress, 5-min refresh / force-refresh
+- [x] Loading backdrop (art + scrim + spinner, 600ms debounce, immediate on start/zap, 6s fail-safe)
+- [x] Watchdog (`VlcWatchdog`): supply stall = `readBytes` static 15s live / 30s VOD; frozen picture = `displayedPictures`
+      static while bytes arrive; live end → re-open after 1s; retry ladder 3 / 6 / 5 then error dialog
+- [x] Radio (no video track) → `AudioOnlyOverlay`; no audio track → `AudioStatusOverlay.showNoAudio`
+- [x] Tracks + CC via `TrackPickerOverlay.showCustom`; subtitle preference (off by default, preferred language) applied per stream
+- [x] Aspect (`AspectRatioOverlay`), Stream Info HUD, slow-connection tip (same rules as v5.2.6), `WatchSessionLogger`
+- [x] Network return re-opens; background stops the stream (no connection while off screen); audio focus; Wi-Fi lock;
+      keep-screen-on only while playing; `ChannelListHolder` write-back
+## M2 — Movies, series, catch-up
+- [x] Resume; 5s checkpoints with Classic's guards (playing, length known, >5%, no collapse of a deep bookmark); save on pause
+- [x] Seek coalescer (300ms) + repeat acceleration + `SeekFeedbackOverlay`; LEFT/RIGHT seek with the bar hidden; chapters; restart
+- [x] Binge card at 20s left / 15s countdown → next episode (stop, then open: one connection); UP with bar hidden = next episode;
+      Series Complete; Watch Next for movies (stop before opening the pick)
+- [x] End: 100% save + completed + Up Next row; catch-up backs out, no history
+- [x] 4K refusal via `VideoDecoderCapability` on the first video track
+- [x] `StreamErrorProbe` (one range request AFTER VLC stopped) → Classic's messages; dialog: Retry / Play with Classic / Cancel
+      (+ external player for VOD)
+## M3 — Switch
+- [x] `PlayerEnginePrefs` (force → guard → user → remote default/classic_hardware → VLC; phone + self-signed = Classic) + JVM test
+- [x] `PlayerLauncher.create(...)` at all 22 call sites; `MainActivity` type checks know both players
+- [x] Settings row "Player: VLC / Classic"; About carries the libVLC LGPL notice
+- [x] `update.json` `player` block + one fail-open fetch per launch (`UpdateService.fetchManifest`, cached)
+- [x] Local guard: 2 unclean deaths in a row on the VLC screen → Classic until next version (`VLC_ENGINE_GUARD`)
+**Status 2026-11-27 21:45:** M1–M3 code written, builds (`compileDebugKotlin` + `assembleRelease`), JVM tests
+22/22 (`PlayerEnginePrefsTest` 8, `StreamErrorProbeTest` 5, `VlcWatchdogTest` 8, `LanguageMatchTest` 1).
+Boxes above = code in place, NOT device-verified. Release APK (versionCode still 119) installed on .82; the
+first device test was stopped at the owner's request ("wait on test"). Note: `LiveFullBleedFragment.kt`
+now holds both the unrelated earlier edit and the PlayerLauncher swap: stage it with `git add -p`.
+## M4 — Device matrix + release (owner go-ahead needed for the release)
+- [ ] Release build on .82 (only stick answering 2026-11-27): live / zap / movie / episode / catch-up / search → play /
+      Favorites → play / Live TV → fullscreen → back / Home mid-play; Classic via the switch; `am crash` trips the guard
+- [ ] Ooustick + .84 when they answer; mt8695 not available (covered by `classic_hardware`)
+- [ ] v5.3.0 (120), customer changelog, both APKs, GitHub release, CLAUDE.md: only on the owner's word
+
+
 # 2026-11-07 — v5.2.6 (versionCode 119): byte-capped VOD buffer, honest slow-tip, quieter crash log
 
 Source: kiarawil's export `2026-11-07_21-36-kiarawil-DL-99A47A99` (AFTKRT mt8696, 1.6GB, 5.2.4), reported as
@@ -378,3 +466,68 @@ matches in `added`-ascending order, "Scream (1996)" at #122, row shows 60. "scre
 - [ ] Device check on .82 / .129: type "scream", "scream 1996", "jay z", "doctor who 2005".
 - [x] Released v5.2.5 (118) 2026-11-07 — commit bc20f68, GitHub release v5.2.5 (arm64 18.4 MB, arm32 17.0 MB), `update.json`
       live. The 2026-11-05 adult-guard / streamed-list work shipped in the same build.
+
+## 2026-11-09 — shanewi export (`2026-11-09_08-14-shanewi-DL-60A6DE61`, AFTSS mt8695, 900MB, 256MB heap, 5.2.4)
+- Same fault as kiarawil, on the Lite stick: `ADULT_GUARD items vod=125999`; Java heap `255MB/255MB free=0`
+  3s after a plain 1080p AVC + AAC movie started and for the whole play; fps 1.2–8, 2,842 frames dropped in
+  3.5 min, 34 audio underruns, 40+ BUFFERING flips of 6–66ms with 6–20s buffered (GC thrash, not network);
+  20s initial load; the slow tip fired at the 10s wait (customer photographed it). Live TV: FOX 5 33 min + FX
+  20 min at 60 fps, 0 drops. Three UNCLEAN_SHUTDOWNs that morning (MoviesSpotlight 2200s, VodFragment 170s +
+  450s, the last ~60s after leaving the player with the heap full) + six on 11-05 right after installing
+  5.2.4. API 28 → no exit reason; no Java stack → ANR or LMK (ANR inferred, matches Oouchie247's 11-04 traces).
+- Told the customer (email from oouchie@ooustream.com): not the internet, update to 5.2.6, send a log after a
+  movie. Then a transactional notice to all 438 Active customers (portal script
+  `send-app-update-5.2.6-notice-2026-11-09-email.mjs`) because no per-customer app version exists anywhere.
+- [ ] shanewi's next export = the FIRST measurement of 5.2.5/5.2.6 on an AFTSS (256MB heap). Look for
+      `BUFFER_CONFIG maxHeap=` and `SYSTEM/MEMORY` during a movie; the 5.2.5 catalogue numbers were only
+      measured on .82 (384MB heap) and .129.
+- [ ] Open question: the app has no version telemetry. The stream UA carries the version but only the
+      provider sees it. A `last_app_version` ping from the app to the portal would let the next notice be
+      targeted instead of fleet-wide.
+
+## 2026-11-11 — four customer exports (twhy5277, hezu3201, homebea, shanewi)
+- **homebea** (`2026-11-10_21-07-homebea-DL-644DC227`, AFTSS mt8695, 5.2.4) — REAL APP BUG, not fixed in 5.2.6:
+  NBA event channels are 1080p HEVC Main 8-bit (`hvc1.1.6.L123.B0`, AAC). The main player's
+  `AudioPipelineFactory.createMtkAwareRenderersFactory` ranks `OMX.MTK.VIDEO.DECODER.HEVC` LAST on mt8695/mt8167,
+  so every HEVC stream lands on `OMX.google.hevc.decoder` (software, logged as `hw=true` — the label is wrong):
+  fps 0–7, ~50 dropped/s, sustained. After 5 buffer storms the FFmpeg-preferred rebuild (no custom selector) picked
+  `OMX.MTK.VIDEO.DECODER.HEVC` on the same stick: `dropped=0`, one `fps=60.0` sample (the fps=0.0 samples right after
+  each re-tune are the counter-reset clamp). One stick, one title class — the deprioritisation dates from the
+  pre-v3.7 Main 10 black-screen era. Candidate fix: on mt8695 keep OMX.MTK first for 8-bit HEVC (profile 1) and
+  rely on the frame watchdog for a frozen first frame; needs an AFTSS to verify (none on the LAN).
+  Also in that log: Java heap 198/198MB free=0 during the game then UNCLEAN_SHUTDOWN at ~20:49 (5.2.4 catalogue,
+  fixed in 5.2.5/5.2.6); NBA 03 = provider 404; NBA 01 hit `LIVE_STREAM_ENDED` every 1–30s (cause not determined);
+  after a stick reboot at ~20:57 the API and US: MSG timed out for ~4 min (cause not determined).
+- **hezu3201** (AFTSS, already on 5.2.6): no deaths since updating; 3 in-player UNCLEAN_SHUTDOWNs 11-05/06 on 5.2.4.
+  Emailed us 11-10: "24/7 Gangland and 24/7 Halloween don't work". Verified 11-11 on the owner line: all 10
+  "UK◈ Halloween Movie N" (2071127–2071136, cat "24/7 Halloween 🎃") return 404 = provider switched off, still listed;
+  Gangland 1541359 / 110233 / 376635 / 376636 all serve video/mp2t. His log has no STREAM/START.
+- **twhy5277** (AFTKA mt8696, 5.2.4): log holds only NETWORK/CAPABILITIES lines (long-lived process, nothing played in
+  the retained files); crash entries are June–Oct on old versions. Nothing to diagnose.
+- **shanewi** `2026-11-09_08-14` = the export already triaged + answered on 11-09 (above). Not re-emailed.
+- Emailed 2026-11-11 from Outlook (oouchie@ooustream.com) at the owner's go-ahead: twhy5277, hezu3201 (threaded reply), homebea. Charles was told "looking into a fix" for the HEVC choppiness — owes a follow-up.
+
+## mt8695 HEVC on hardware (2026-11-27, kiarawil AFTSS export `2026-11-27_22-04-kiarawil-DL-6424B980`)
+- Symptom: NBA FHD channels (1080p HEVC `hvc1.1.6.L123`, 8-bit Main) dropped 50-55 frames/s on
+  `OMX.google.hevc.decoder`; AVC channels fine on `OMX.MTK.VIDEO.DECODER.AVC`. Owner watching the same
+  channel on another stick: no issue.
+- Cause: `createMtkAwareRenderersFactory` put OMX.MTK HEVC last on mt8695. History: v3.3.5 (AVC evidence) →
+  v3.3.8 kept HEVC on a guess → v3.7.9 proved mt8695 HW HEVC works (10-bit, .91). 10-bit already reached
+  hardware (Google can't do profile 2); only 8-bit went to software.
+- [x] mt8695 removed from the reorder (mt8167 kept). DECODER_INIT no longer labels OMX.google/ffmpeg `hw=true`.
+- [x] Compiles, unit tests pass.
+- [ ] NOT verified on an mt8695 stick (none on the LAN). Proof = kiarawil (or any AFTSS) on Lakers/Spurs FHD:
+      expect `DECODER_INIT decoder=OMX.MTK.VIDEO.DECODER.HEVC, hw=true` and no FRAMES_DROPPED storm.
+- [ ] Ship decision (owner): this sits on feat/vlc-engine; a 5.2.7 hotfix from main would reach her sooner.
+
+## v5.3.0 device check on .82 (2026-11-28, release build versionCode 120)
+- [x] VOD in VLC by default; 20-minute jump plays straight through (yesterday's hang fixed by the 10s seek rule)
+- [x] Settings → Player → Classic → title opens in Classic (`ENGINE_PICK engine=CLASSIC reason=user`); back to VLC
+- [x] Crash guard: 2× `am crash` on the VLC screen → `reason=crash_guard`; Settings explains; picking VLC lifts it
+- [x] Live TV returns on the last zapped channel (ESPN 2 → NFL → SEC, back on SEC Network)
+- [x] Radio: audio-only screen, audio buffers rising, 40s, no stall/retry
+- [x] Catch-up (DAZN 1, first picture 0.9s)
+- [x] Binge: card at 20s (owner saw it), countdown, NEXT_EPISODE MobLand S2E4 → S2E5
+- [ ] Error dialog / "Play with Classic player", Watch Next after a movie, 4K refusal, slow tip, Ooustick, mt8695
+- Pre-existing (deep-link only): cold-start `ooustream://` link → BACK lands on the dead intro; `vod/<id>` saves
+  "Movie <id>" as the title (a Continue Watching card "Movie 171339" now exists on this account from the test).

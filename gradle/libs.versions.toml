@@ -27,6 +27,8 @@ constraintlayout = "2.1.4"
 swiperefreshlayout = "1.1.0"
 zxing = "3.5.2"
 youtubePlayer = "12.1.2"
+# libVLC — default fullscreen engine since the VLC-engine work (2026-11). 3.7.7 = 2026-10-01 stable.
+libvlc = "3.7.7"
 material = "1.11.0"
 firebase-bom = "33.0.0"
 google-services = "4.4.0"
@@ -106,6 +108,7 @@ swiperefreshlayout = { group = "androidx.swiperefreshlayout", name = "swiperefre
 
 # ZXing (QR code generation)
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+libvlc-all = { group = "org.videolan.android", name = "libvlc-all", version.ref = "libvlc" }
 youtube-player = { group = "com.pierfrancescosoffritti.androidyoutubeplayer", name = "core", version.ref = "youtubePlayer" }
 
 # Material (mobile UI components)

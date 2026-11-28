@@ -32,6 +32,7 @@
     <string name="loading">Loading…</string>
     <string name="error_stream">Unable to play stream</string>
     <string name="retry">Retry</string>
+    <string name="play_with_classic_player">Play with Classic player</string>
     <string name="reconnecting">Reconnecting…</string>
     <string name="waiting_for_network">Waiting for network…</string>
     <!-- Slow-connection tip over the player (v5.2.4). Plain language, no provider names. -->

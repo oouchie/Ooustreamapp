@@ -368,8 +368,8 @@ object AudioPipelineFactory {
 
     /**
      * Creates a [DefaultRenderersFactory] optimized for MediaTek devices:
-     * - Custom [MediaCodecSelector] that deprioritizes OMX.MTK HEVC decoders on
-     *   KNOWN-BAD MTK chipsets (mt8695 black screen bug — render 1 frame then stop)
+     * - Custom [MediaCodecSelector] that deprioritizes OMX.MTK HEVC decoders on mt8167 only
+     *   (mt8695 dropped 2026-11-27, see below)
      * - Same audio pipeline as [createRenderersFactory]
      *
      * On good-MTK chipsets (mt8696 / AFTKRT) and non-MTK devices, returns the
@@ -386,8 +386,15 @@ object AudioPipelineFactory {
         // Only the truly bad MTK chipsets need the HEVC deprioritization. Good
         // MTK chipsets (mt8696) have working HW HEVC including 4K and should
         // get normal decoder priority.
-        val needsHevcWorkaround = hardware.contains("mt8695") ||
-            hardware.contains("mt8167")
+        // mt8695 (AFTSS/AFTSSS) was taken off this list on 2026-11-27. The reordering came from
+        // v3.3.5, whose evidence was an AVC decoder freezing after one frame; v3.3.8 kept it for
+        // HEVC on a guess ("HEVC-specific") that no log ever showed. Since then mt8695's
+        // OMX.MTK.VIDEO.DECODER.HEVC was verified at full speed on .91 (v3.7.9, 10-bit), and 10-bit
+        // already reached it (OMX.google can't do profile 2). What the reorder still did was put
+        // 8-bit HEVC on OMX.google.hevc.decoder: kiarawil's AFTSS export showed 1080p60 sports
+        // channels dropping 50-55 frames a second. A real freeze is still caught by the frame
+        // watchdog. mt8167 stays: no evidence either way.
+        val needsHevcWorkaround = hardware.contains("mt8167")
         if (!needsHevcWorkaround) return createRenderersFactory(context)
 
         return createRenderersFactory(context).apply {

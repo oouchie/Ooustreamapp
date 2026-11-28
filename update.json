@@ -1,9 +1,18 @@
 {
-  "version_name": "5.2.6",
-  "version_code": 119,
-  "download_url": "https://github.com/oouchie/Ooustreamapp/releases/download/v5.2.6/app-armeabi-v7a-release.apk",
-  "download_url_arm64": "https://github.com/oouchie/Ooustreamapp/releases/download/v5.2.6/app-arm64-v8a-release.apk",
-  "download_url_arm32": "https://github.com/oouchie/Ooustreamapp/releases/download/v5.2.6/app-armeabi-v7a-release.apk",
-  "changelog": "v5.2.6 — Steadier playback of large movie files on Fire TV Sticks\n\n• Movies and episodes with very large files (Blu-ray quality video with DTS or TrueHD sound) could stutter, lose sound for a second at a time, and after a few minutes freeze the whole app. The app now keeps a sensible amount of video in memory for these titles, sized to what your device can hold, so they play steadily.\n\n• The \"slow connection\" tip no longer appears for split-second pauses, or when the slowdown was inside the app rather than on your network. When you see it now, it is about your connection.\n\n• Crash Logs no longer list the system quietly closing Ooustream in the background as a crash.",
-  "mandatory": false
+  "version_name": "5.3.0",
+  "version_code": 120,
+  "download_url": "https://github.com/oouchie/Ooustreamapp/releases/download/v5.3.0/app-armeabi-v7a-release.apk",
+  "download_url_arm64": "https://github.com/oouchie/Ooustreamapp/releases/download/v5.3.0/app-arm64-v8a-release.apk",
+  "download_url_arm32": "https://github.com/oouchie/Ooustreamapp/releases/download/v5.3.0/app-armeabi-v7a-release.apk",
+  "changelog": "v5.3.0 — A new video player\n\n• Ooustream now plays live TV, movies, series and catch up with a new video player built on VLC. It plays more kinds of video files, uses less of your device's memory, and recovers by itself when a stream stops.\n\n• The player you had before is still there. If a channel or title won't play, the error message has a \"Play with Classic player\" button. To always use the earlier player, go to Settings > Player and choose Classic.\n\n• On the Fire TV Stick Lite and the Fire TV Stick (3rd generation), some live channels in FHD, including many sports channels, played choppy. They now use the stick's built-in video hardware and play smoothly. These sticks keep the Classic player for now.\n\n• On devices where Live TV doesn't play a preview behind the channel list, that space now shows the channel and \"Press OK to watch\" instead of staying empty.",
+  "mandatory": false,
+  "player": {
+    "default": "vlc",
+    "classic_hardware": [
+      "mt8695",
+      "mt8167"
+    ],
+    "force_classic": false,
+    "force_until_version_code": 0
+  }
 }

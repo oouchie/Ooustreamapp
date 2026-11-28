@@ -114,7 +114,8 @@ class LiveFullBleedFragment : Fragment(), SidebarGate {
                     onFirstCategory = { atFirstCategory = it },
                     onTune = ::tuneTo,
                     onOpen = ::goFullscreen,
-                    onFavorite = { viewModel.toggleFavorite(it) }
+                    onFavorite = { viewModel.toggleFavorite(it) },
+                    previewOff = lowMemory
                 )
             }
         }
@@ -170,7 +171,7 @@ class LiveFullBleedFragment : Fragment(), SidebarGate {
         lastFocus = channel.streamId
         ChannelListHolder.channels = list
         ChannelListHolder.currentIndex = list.indexOfFirst { it.streamId == channel.streamId }.coerceAtLeast(0)
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = viewModel.buildStreamUrl(channel.streamId),
             contentType = ContentType.LIVE,
             streamId = channel.streamId.toString(),

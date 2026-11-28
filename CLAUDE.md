@@ -16,7 +16,7 @@ Native Kotlin/Leanback IPTV app for Android TV (Fire TV Stick primary target).
 - **Tech**: Kotlin 2.2 (KSP2, Hilt 2.57, Room 2.7), Compose for TV (Home, Movies, Series, Live TV screens since v5.2.0), Leanback, Media3 1.10.0 ExoPlayer, local FFmpeg video+audio extension (built from PR #1591), Hilt, Room, Retrofit, Coil
 - **Min SDK**: 23 | **Target SDK**: 36 | **compileSdk**: 36 | **AGP**: 8.7.3
 - **Theme**: Dark TV (#0A0A0A bg), gold focus (#FFC107), corner brackets
-- **Current Version**: 5.2.6 (versionCode 119)
+- **Current Version**: 5.3.0 (versionCode 120)
 
 > ⚠️ **`update.json` is now a SUPPORT contract, not just the OTA manifest.** The
 > customer portal's AI support assistant fetches it live
@@ -44,6 +44,8 @@ trailing year in the query is parsed and PREFERRED (other years still listed, lo
 ASCII fast path (no regex / Normalizer) + first-token `contains` pre-filter — 135k synthetic titles, best of 5
 on an M-series Mac: "scream" 17 ms (old contains 7 ms), "a" 25 ms. Also used for live and series rows.
 `testImplementation("junit:junit:4.13.2")` was added for this — the app had no JVM test source set before.
+**Mirrored in the phone app** (`ooustream-mobile/lib/core/search/search_ranker.dart`, 1.0.3, 2026-11-11, same test
+cases): a rule change here goes there too.
 ✅ Released as **v5.2.5 (versionCode 118)** on 2026-11-07 (commit bc20f68, GitHub release with both APKs, `update.json`
 `mandatory:false`) together with the 2026-11-05 memory work. Downloader code 1125229 still serves 5.2.4 — a fresh install is
 offered 5.2.5 in-app. ⚠️ Not yet verified on a device: type "scream", "scream 1996", "jay z", "doctor who 2005" on .82 / .129.
@@ -596,6 +598,67 @@ Fire TV Stick has 1GB RAM. Total feature overhead: ~3-6MB. Audio-only mode saves
 - Test migrations by installing the old APK, creating data, then installing the new APK — verify favorites, watch progress, and series tracking survive.
 
 ## Version Release History
+
+- **v5.3.0 (versionCode 120, built 2026-11-28) — libVLC is the fullscreen player; mt8695 HEVC on hardware;
+  Live TV no-preview card.** (A standalone 5.2.7 for the mt8695 fix was built and dropped the same morning; its
+  content is in here.) Plan: `~/.claude/plans/swift-mapping-dongarra-of-0b9cdb4c-a33f-4905-a6b9-1c28e8390dcf.md`,
+  results: `tasks/todo.md`.
+  **(1) VLC engine.** `player/vlc/VlcPlaybackFragment.kt` (libVLC 3.7.7, `libvlc-all`; reports "3.0.25") is the
+  FULLSCREEN player for live, VOD, series and catch-up. Previews, MultiView, the Home trailer and the intro stay on
+  ExoPlayer, and `OoustreamPlaybackFragment` (now called "Classic") is unchanged. Every caller opens the player
+  through `player/PlayerLauncher.newInstance(...)` (same args as Classic) and tests for either player with
+  `PlayerLauncher.isPlayer()`. Engine choice: `player/PlayerEnginePrefs.kt`, pure `decide()` (JUnit 8 cases), order
+  phone → self-signed-cert setting → remote `force_classic` (until `force_until_version_code`) → local crash guard
+  (this versionCode) → Settings choice → `classic_hardware` (built-in mt8695/mt8167 until a block is fetched) →
+  remote `default` → VLC. Logged as `ENGINE_PICK` (logcat tag OOUSTREAM_VLC) and `PLAYER_ENGINE` at start.
+  **`update.json` now carries a `player` block** (`default`, `classic_hardware`, `force_classic`,
+  `force_until_version_code`): the kill switch. `UpdateService.fetchPlayerConfig()` runs once per process from
+  `OoustreamApp`; a failed fetch keeps the saved block, a missing block reverts to built-in behaviour. The choice is
+  read from SharedPreferences at open time, never the network. **Guard:** `SessionIntegrityTracker` counts
+  UNCLEAN deaths with `screen == VlcPlaybackFragment`; 2 in a row → Classic for this versionCode
+  (`VLC_ENGINE_GUARD`, also in the crash log); a clean exit resets the count, picking VLC in Settings clears it.
+  **Settings → Player** (TV only): VLC / Classic. The error dialog has "Play with Classic player". About credits
+  libVLC (LGPL-2.1). **Inside the VLC player:** `VlcEngine` (events re-posted to main with a generation guard),
+  `VlcWatchdog` (pure, JUnit 14 cases: progress = position OR pictures OR audio buffers; SUPPLY_STALL 15s live / 30s
+  VOD, 10s after a seek, 15s for an open with zero bytes; FROZEN_PICTURE scaled by the learned bitrate, 40s before
+  the first picture), `StreamErrorProbe` (one range request AFTER stop → Classic's customer messages; JUnit 5),
+  retries 1/3/5/8/12/15s (LIVE 3, SERIES 5, VOD 6) resuming at the position, catch-up / binge / Series Complete /
+  Watch Next / zap list / banner / track picker / CC / seek coalescer / chapters / slow tip / stats HUD (MENU), all
+  ported from Classic's behaviour. libVLC gotchas: `IMedia.Track.codec` is a DESCRIPTION ("H264 - MPEG-4 AVC (part
+  10)"), use `originalCodec` (fourcc) for a mime; `Stats` fields are Int (`readBytes` unsigned); the "libvlc audio
+  output: module not functional" error is noise (OpenSL ES takes over); cache-fill events below 100% after the first
+  picture are not rebuffers. **Device-verified on .82 (AFTKRT, release build):** live first frame 1.6s, zap
+  directions + AC3 5.1 zap with no snap-back, real EPG banner, CEA-608 CC, Stream Info, seek feedback, resume,
+  EAC3 6ch series, Series Complete + Exit, a 20-minute jump playing straight through (after the 10s seek rule; it
+  hung before), Settings → Player → Classic opens Classic (`reason=user`) and back to VLC, the crash guard (two
+  `am crash` on the VLC screen → next title Classic `reason=crash_guard`, Settings reads "Classic (switched after a
+  problem…)", picking VLC lifts it), Live TV returning to the last zapped channel, radio (audio-only screen, 40s,
+  no stall), catch-up (first picture 0.9s), binge card → countdown → next episode (MobLand S2E4 → S2E5; the owner
+  saw the card on the TV). **NOT verified:** the error dialog / "Play with Classic player", Watch Next after a
+  movie, the 4K refusal, the slow tip; Ooustick; any mt8695 stick (they default to Classic). **Pre-existing, seen
+  while testing (deep-link path, not changed by this release):** a cold start through `ooustream://vod|live/...`
+  lands BACK on the finished intro (black), and a `vod/<id>` link saves the title as "Movie <id>".
+  **(2) mt8695 HEVC on the hardware decoder.**
+  kiarawil's AFTSS export (`2026-11-27_22-04-kiarawil-DL-6424B980`, mt8695, 900MB, 5.2.6): the NBA FHD
+  channels (1080p HEVC `hvc1.1.6.L123`, 8-bit Main, ~60fps) decoded on `OMX.google.hevc.decoder` and logged
+  50-55 dropped frames per second for the whole game; AVC channels (ESPN FHD) played on
+  `OMX.MTK.VIDEO.DECODER.AVC` fine. The owner watched the same channel on another stick with no issue.
+  **Cause:** `AudioPipelineFactory.createMtkAwareRenderersFactory` sorted OMX.MTK HEVC last on mt8695. Its
+  history: v3.3.5 deprioritized all MTK video on AVC evidence; v3.3.8 restored AVC and kept HEVC on the
+  unproven claim that the freeze was "HEVC-specific"; v3.7.9 proved mt8695's HW HEVC decoder plays 10-bit at
+  full speed on .91. 10-bit already reached hardware (OMX.google can't decode profile 2), so the reorder only
+  sent 8-bit HEVC to software. Only the main player's initial build used this factory (the FFmpeg-audio
+  rebuild, previews and MultiView never reordered). **Fix:** mt8695 removed from the reorder (mt8167 kept, no
+  evidence either way); a real freeze is still caught by the frame watchdog (known-bad-MTK ladder). Also
+  `ExoPlayerDiagnosticListener` no longer logs `OMX.google.*` / `c2.android.*` / `ffmpeg*` decoders as
+  `hw=true` — **exports from 5.2.6 and older mislabel software decoders as hardware.** **NOT verified on an
+  mt8695 stick** (none on the LAN). Proof = an AFTSS on a Lakers/Spurs FHD channel showing
+  `DECODER_INIT decoder=OMX.MTK.VIDEO.DECODER.HEVC, hw=true` without a FRAMES_DROPPED storm.
+
+  **(3) Live TV no-preview card** (`livetv/bleed/LiveFullBleedScreen.kt` `NoPreviewCard`): on sticks where the
+  preview is off (memoryClass ≤128) the space beside the list shows the channel logo/name, "Press OK to watch" and
+  why. From Tanika Wyatt's AFTSSS report (DL-498D078C, 2026-11-13); promised to her in the reply. Never focusable.
+  NOT seen on a TV (needs a 1GB stick).
 
 - **v5.2.6 (versionCode 119, released 2026-11-08) — VOD/Series buffer capped by the heap, honest
   slow-connection tip, quieter crash log.** Driven by kiarawil's export

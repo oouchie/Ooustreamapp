@@ -41,6 +41,7 @@ class OoustreamApp : Application(), Configuration.Provider, ImageLoaderFactory {
     @Inject lateinit var streamDiagnosticLogger: StreamDiagnosticLogger
     @Inject lateinit var networkMonitor: NetworkMonitor
     @Inject lateinit var providerMigration: ProviderMigration
+    @Inject lateinit var updateService: com.ooustream.iptv.update.UpdateService
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -72,6 +73,26 @@ class OoustreamApp : Application(), Configuration.Provider, ImageLoaderFactory {
         // field — leave it no trace at all, so a debug export can read "no crashes" while the
         // customer watches the app vanish. This records why the PREVIOUS process died.
         SessionIntegrityTracker.install(this, streamDiagnosticLogger)
+
+        // Player engine (v5.3.0): resolved from values on the device; the update.json `player`
+        // block (default, mt8695-class list, kill switch) is fetched here for the NEXT title.
+        // Fail-open: a failed fetch keeps whatever was saved last time.
+        com.ooustream.iptv.player.PlayerLauncher.init(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            updateService.fetchPlayerConfig()
+                .onSuccess { cfg ->
+                    com.ooustream.iptv.player.PlayerEnginePrefs.saveRemote(this@OoustreamApp, cfg)
+                    val d = com.ooustream.iptv.player.PlayerEnginePrefs.resolve(this@OoustreamApp)
+                    streamDiagnosticLogger.logAppEvent(
+                        "PLAYER_ENGINE", "engine=${d.engine} reason=${d.reason} remote=$cfg"
+                    )
+                }
+                .onFailure {
+                    streamDiagnosticLogger.logAppEvent(
+                        "PLAYER_ENGINE", "remote fetch failed: ${it.javaClass.simpleName} ${it.message}"
+                    )
+                }
+        }
 
         // The panel host is a property of the build (R.string.default_server_url). If it moved
         // since the last launch, every cache keyed by the old provider's ids is now suspect —

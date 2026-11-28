@@ -67,6 +67,29 @@ class UpdateService @Inject constructor(
     }
 
     /**
+     * The `player` block of the manifest, whatever the version. Failure = the manifest could not
+     * be read (keep what was saved); success(null) = the manifest has no `player` block.
+     */
+    suspend fun fetchPlayerConfig(
+        manifestUrl: String = DEFAULT_MANIFEST_URL
+    ): Result<com.ooustream.iptv.player.RemotePlayerConfig?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url(manifestUrl)
+                .header("Cache-Control", "no-cache")
+                .get()
+                .build()
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw Exception("HTTP ${response.code}")
+                val body = response.body?.string() ?: throw Exception("empty body")
+                val manifest = gson.fromJson(body, UpdateManifest::class.java)
+                    ?: throw Exception("unparseable manifest")
+                manifest.player
+            }
+        }
+    }
+
+    /**
      * Downloads the APK from the given URL to cache directory.
      * Reports download progress (0.0 to 1.0) via the [onProgress] callback.
      */

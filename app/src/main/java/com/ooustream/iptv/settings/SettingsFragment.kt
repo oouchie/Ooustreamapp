@@ -50,6 +50,7 @@ class SettingsFragment : PhoneGuidedStepFragment() {
         private const val ACTION_SUBTITLE_SETTINGS = 13L
         private const val ACTION_SEND_DEBUG_LOG = 14L
         private const val ACTION_ALLOW_SELF_SIGNED_CERTS = 15L
+        private const val ACTION_PLAYER_ENGINE = 16L
     }
 
     @Inject lateinit var parentalControlManager: ParentalControlManager
@@ -105,6 +106,17 @@ class SettingsFragment : PhoneGuidedStepFragment() {
                 .description("Customize captions and subtitle appearance")
                 .build()
         )
+
+        // Player engine (v5.3.0, TV only: phones always use the Classic player)
+        if (com.ooustream.iptv.common.DeviceUtils.isTV(requireContext())) {
+            actions.add(
+                GuidedAction.Builder(requireContext())
+                    .id(ACTION_PLAYER_ENGINE)
+                    .title("Player")
+                    .description(playerEngineDescription())
+                    .build()
+            )
+        }
 
         // Backup & Restore
         actions.add(
@@ -219,7 +231,7 @@ class SettingsFragment : PhoneGuidedStepFragment() {
             GuidedAction.Builder(requireContext())
                 .id(ACTION_ABOUT)
                 .title("About")
-                .description("Ooustream v${BuildConfig.VERSION_NAME}")
+                .description("Ooustream v${BuildConfig.VERSION_NAME} · video player uses libVLC (LGPL-2.1, videolan.org)")
                 .focusable(false)
                 .build()
         )
@@ -248,8 +260,51 @@ class SettingsFragment : PhoneGuidedStepFragment() {
             ACTION_CLEAR_CACHE -> showClearCacheConfirmation()
             ACTION_CLEAR_HISTORY -> showClearHistoryConfirmation()
             ACTION_ALLOW_SELF_SIGNED_CERTS -> showSelfSignedCertsConfirmation()
+            ACTION_PLAYER_ENGINE -> showPlayerEngineChooser()
             ACTION_LOGOUT -> showLogoutConfirmation()
         }
+    }
+
+    private fun playerEngineDescription(): String {
+        val d = com.ooustream.iptv.player.PlayerEnginePrefs.resolve(requireContext())
+        val name = if (d.engine == com.ooustream.iptv.player.PlayerEngine.VLC) "VLC" else "Classic"
+        val why = when (d.reason) {
+            "remote_force" -> " (set by Ooustream for now)"
+            "crash_guard" -> " (switched after a problem; pick VLC to try again)"
+            "self_signed_certs" -> " (needed with self-signed certificates)"
+            "classic_hardware" -> " (recommended for this device)"
+            else -> ""
+        }
+        return name + why
+    }
+
+    private fun showPlayerEngineChooser() {
+        val ctx = requireContext()
+        val prefs = com.ooustream.iptv.player.PlayerEnginePrefs
+        val current = prefs.resolve(ctx).engine
+        val engines = arrayOf(com.ooustream.iptv.player.PlayerEngine.VLC, com.ooustream.iptv.player.PlayerEngine.CLASSIC)
+        val labels = arrayOf(
+            "VLC — plays more formats, lighter on memory",
+            "Classic — the player from earlier versions"
+        )
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("Player")
+            .setSingleChoiceItems(labels, engines.indexOf(current)) { dialog, which ->
+                prefs.setUserChoice(ctx, engines[which])
+                val idx = findActionPositionById(ACTION_PLAYER_ENGINE)
+                if (idx >= 0) {
+                    actions[idx].description = playerEngineDescription()
+                    notifyActionChanged(idx)
+                }
+                if (prefs.resolve(ctx).engine != engines[which]) {
+                    android.widget.Toast.makeText(ctx,
+                        "Saved. Ooustream is using the Classic player on this device for now.",
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showSelfSignedCertsConfirmation() {

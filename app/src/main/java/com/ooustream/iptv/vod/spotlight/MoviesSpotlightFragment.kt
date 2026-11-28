@@ -85,7 +85,7 @@ class MoviesSpotlightFragment : Fragment() {
             val progress = viewModel.progressFor(movie)
             if (!isAdded) return@launch
             ResumePlaybackHelper.showIfNeeded(requireContext(), progress) { forceBeginning ->
-                val fragment = OoustreamPlaybackFragment.newInstance(
+                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                     streamUrl = viewModel.buildStreamUrl(movie),
                     contentType = ContentType.VOD,
                     streamId = movie.id.toString(),

@@ -101,8 +101,12 @@ class ExoPlayerDiagnosticListener(
         initializedTimestampMs: Long,
         initializationDurationMs: Long
     ) {
+        // OMX.google.* are the platform SOFTWARE decoders; reading them as hw=true hid a
+        // software-HEVC slideshow in kiarawil's 2026-11-27 export.
         val isHardware = !decoderName.contains("sw", ignoreCase = true) &&
-                !decoderName.contains("c2.android", ignoreCase = true)
+                !decoderName.contains("c2.android", ignoreCase = true) &&
+                !decoderName.startsWith("OMX.google", ignoreCase = true) &&
+                !decoderName.startsWith("ffmpeg", ignoreCase = true)
         logger.logDecoderInfo("video", isHardware, decoderName)
         logger.logAppEvent("DECODER_INIT",
             "decoder=$decoderName, hw=$isHardware, took=${initializationDurationMs}ms")
@@ -115,7 +119,10 @@ class ExoPlayerDiagnosticListener(
         initializedTimestampMs: Long,
         initializationDurationMs: Long
     ) {
-        val isHardware = !decoderName.contains("sw", ignoreCase = true)
+        val isHardware = !decoderName.contains("sw", ignoreCase = true) &&
+                !decoderName.startsWith("OMX.google", ignoreCase = true) &&
+                !decoderName.startsWith("c2.android", ignoreCase = true) &&
+                !decoderName.startsWith("ffmpeg", ignoreCase = true)
         logger.logDecoderInfo("audio", isHardware, decoderName)
     }
 

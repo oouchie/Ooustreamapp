@@ -140,7 +140,7 @@ class MainActivity : FragmentActivity() {
                     )
                     // Toast on connectivity change (skip player — it has its own handling)
                     val currentFragment = supportFragmentManager.findFragmentById(R.id.main_container)
-                    val isPlayerActive = currentFragment is OoustreamPlaybackFragment
+                    val isPlayerActive = com.ooustream.iptv.player.PlayerLauncher.isPlayer(currentFragment)
                     if (!networkState.isConnected && wasConnected && !isPlayerActive) {
                         Toast.makeText(this@MainActivity, R.string.error_network, Toast.LENGTH_LONG).show()
                     } else if (networkState.isConnected && !wasConnected && !isPlayerActive) {
@@ -185,7 +185,7 @@ class MainActivity : FragmentActivity() {
         }
 
         // Hide bottom nav during player / multiview, show otherwise
-        val hideNav = fragment is OoustreamPlaybackFragment || fragment is MultiViewFragment
+        val hideNav = com.ooustream.iptv.player.PlayerLauncher.isPlayer(fragment) || fragment is MultiViewFragment
                 || fragment is IntroSplashFragment || fragment is LoginFragment
         nav.visibility = if (hideNav) View.GONE else View.VISIBLE
 
@@ -399,6 +399,108 @@ class MainActivity : FragmentActivity() {
         return DeepLinkTarget.Search(query)
     }
 
+    /**
+     * `ooustream://playtest/...` — the same stream in the VLC player or the Classic player, built
+     * the same way for both, so the two engines can be compared title for title.
+     */
+    private fun openPlayTest(requested: DeepLinkTarget.PlayTest) {
+        lifecycleScope.launch {
+            val target = if (requested.query != null) {
+                resolvePlayTestByName(requested) ?: run {
+                    android.util.Log.w("OOUSTREAM_PLAYTEST", "NOT_FOUND kind=${requested.kind} q=${requested.query} " +
+                        "s=${requested.season} e=${requested.episode}")
+                    return@launch
+                }
+            } else requested
+            var name = target.query ?: "${target.kind} ${target.id}"
+            var icon = ""
+            val type: ContentType
+            val url: String
+            when (target.kind) {
+                "live" -> {
+                    type = ContentType.LIVE
+                    url = contentRepository.buildLiveStreamUrl(target.id)
+                    val all = try { contentRepository.getLiveStreams() } catch (_: Exception) { emptyList() }
+                    val idx = all.indexOfFirst { it.streamId == target.id }
+                    all.getOrNull(idx)?.let { ch ->
+                        com.ooustream.iptv.player.ChannelListHolder.channels = all
+                        com.ooustream.iptv.player.ChannelListHolder.currentIndex = idx
+                        name = ch.name
+                        icon = ch.streamIcon ?: ""
+                    }
+                }
+                "vod" -> {
+                    type = ContentType.VOD
+                    val info = try { contentRepository.getVodInfo(target.id) } catch (_: Exception) { null }
+                    val ext = target.ext
+                        ?: info?.movieData?.containerExtension?.takeIf { it.isNotBlank() }
+                        ?: "mp4"
+                    info?.movieData?.name?.takeIf { it.isNotBlank() }?.let { name = it }
+                    url = contentRepository.buildVodStreamUrl(target.id, ext)
+                }
+                else -> {
+                    type = ContentType.SERIES
+                    url = contentRepository.buildSeriesStreamUrl(target.id, target.ext ?: "mkv")
+                }
+            }
+            val fragment: androidx.fragment.app.Fragment = if (target.vlc) {
+                com.ooustream.iptv.player.vlc.VlcPlaybackFragment.newInstance(
+                    streamUrl = url, contentType = type, streamId = target.id.toString(),
+                    streamName = name, streamIcon = icon, forceStartFromBeginning = true,
+                    verbose = target.verbose,
+                )
+            } else {
+                OoustreamPlaybackFragment.newInstance(
+                    streamUrl = url, contentType = type, streamId = target.id.toString(),
+                    streamName = name, streamIcon = icon, forceStartFromBeginning = true,
+                )
+            }
+            streamDiagnosticLogger.logAppEvent(
+                "PLAYTEST", "engine=${if (target.vlc) "vlc" else "classic"} kind=${target.kind} id=${target.id}"
+            )
+            if (supportFragmentManager.isStateSaved) return@launch
+            val tx = supportFragmentManager.beginTransaction()
+            FragmentTransitions.apply(tx, TransitionDirection.PLAYER)
+            tx.replace(R.id.main_container, fragment).addToBackStack(null).commit()
+        }
+    }
+
+    /** `playtest/find/...`: best title match in the catalogue, then the episode's id and file type. */
+    private suspend fun resolvePlayTestByName(t: DeepLinkTarget.PlayTest): DeepLinkTarget.PlayTest? {
+        val ranker = com.ooustream.iptv.search.SearchRanker
+        val q = ranker.parseQuery(t.query ?: return null)
+        return try {
+            if (t.kind == "vod") {
+                val prefix = t.namePrefix
+                val best = contentRepository.getVodStreams()
+                    .filter { prefix == null || it.name.startsWith(prefix, ignoreCase = true) }
+                    .maxByOrNull { ranker.titleScore(it.name, q) }
+                    ?.takeIf { ranker.titleScore(it.name, q) > 0 } ?: return null
+                android.util.Log.w("OOUSTREAM_PLAYTEST", "RESOLVED vod id=${best.streamId} " +
+                    "ext=${best.containerExtension} name=${best.name}")
+                t.copy(id = best.streamId, ext = t.ext ?: best.containerExtension, query = best.name)
+            } else {
+                val series = contentRepository.getSeries()
+                    .maxByOrNull { ranker.titleScore(it.name, q) }
+                    ?.takeIf { ranker.titleScore(it.name, q) > 0 } ?: return null
+                val info = contentRepository.getSeriesInfo(series.seriesId)
+                val ep = info.episodes?.get(t.season.toString())?.firstOrNull { it.episodeNum == t.episode }
+                val epId = ep?.id?.toIntOrNull()
+                android.util.Log.w("OOUSTREAM_PLAYTEST", "RESOLVED series=${series.seriesId} name=${series.name} " +
+                    "s=${t.season} e=${t.episode} episodeId=$epId ext=${ep?.containerExtension} title=${ep?.title} " +
+                    "listed=${ep?.info?.video?.codecName} ${ep?.info?.video?.width}x${ep?.info?.video?.height} " +
+                    "audio=${ep?.info?.audio?.codecName} ${ep?.info?.audio?.channels}ch bitrate=${ep?.info?.bitrate} " +
+                    "seasons=${info.episodes?.keys}")
+                if (epId == null || epId <= 0) return null
+                t.copy(id = epId, ext = t.ext ?: ep.containerExtension,
+                    query = "${series.name} S${t.season} E${t.episode}")
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("OOUSTREAM_PLAYTEST", "RESOLVE_FAILED $e")
+            null
+        }
+    }
+
     private fun navigateToDeepLink(target: DeepLinkTarget) {
         when (target) {
             is DeepLinkTarget.Home -> navigateToHome()
@@ -448,7 +550,7 @@ class MainActivity : FragmentActivity() {
                         com.ooustream.iptv.player.ChannelListHolder.channels = allChannels
                         com.ooustream.iptv.player.ChannelListHolder.currentIndex = idx
                     }
-                    val fragment = OoustreamPlaybackFragment.newInstance(
+                    val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                         streamUrl = streamUrl,
                         contentType = ContentType.LIVE,
                         streamId = target.streamId,
@@ -466,7 +568,7 @@ class MainActivity : FragmentActivity() {
             is DeepLinkTarget.Vod -> {
                 val streamId = target.streamId.toIntOrNull() ?: return
                 val streamUrl = contentRepository.buildVodStreamUrl(streamId, "mp4")
-                val fragment = OoustreamPlaybackFragment.newInstance(
+                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                     streamUrl = streamUrl,
                     contentType = ContentType.VOD,
                     streamId = target.streamId,
@@ -478,6 +580,7 @@ class MainActivity : FragmentActivity() {
                     .addToBackStack(null)
                     .commit()
             }
+            is DeepLinkTarget.PlayTest -> openPlayTest(target)
             is DeepLinkTarget.Series -> {
                 supportFragmentManager.popBackStackImmediate(null,
                     androidx.fragment.app.FragmentManager.POP_BACK_STACK_INCLUSIVE)

@@ -563,7 +563,7 @@ class FavoritesFragment : Fragment(), KeyEventHandler {
         viewModel.savedFocusPosition = (favoritesGrid.layoutManager as? GridLayoutManager)
             ?.findFirstVisibleItemPosition() ?: 0
 
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = streamUrl,
             contentType = contentType,
             streamId = streamId,

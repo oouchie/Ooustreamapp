@@ -599,7 +599,7 @@ class SearchFragment : Fragment(), KeyEventHandler {
 
     private fun navigateToLivePlayback(channel: LiveStream) {
         val url = viewModel.buildLiveStreamUrl(channel.streamId)
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = url,
             contentType = ContentType.LIVE,
             streamId = channel.streamId.toString(),
@@ -618,7 +618,7 @@ class SearchFragment : Fragment(), KeyEventHandler {
             "vod" -> {
                 val ext = item.extension ?: "mp4"
                 val url = viewModel.buildVodStreamUrl(item.id, ext)
-                val fragment = OoustreamPlaybackFragment.newInstance(
+                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                     streamUrl = url,
                     contentType = ContentType.VOD,
                     streamId = item.id.toString(),

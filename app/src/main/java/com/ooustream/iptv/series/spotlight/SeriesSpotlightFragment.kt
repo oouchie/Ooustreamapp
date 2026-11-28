@@ -67,7 +67,7 @@ class SeriesSpotlightFragment : Fragment() {
     private fun resume(item: WatchProgressEntity) {
         val url = viewModel.resumeUrl(item) ?: return
         push(
-            OoustreamPlaybackFragment.newInstance(
+            com.ooustream.iptv.player.PlayerLauncher.newInstance(
                 streamUrl = url,
                 contentType = ContentType.SERIES,
                 streamId = item.streamId,

@@ -244,6 +244,13 @@ object SessionIntegrityTracker {
         // backgrounded eviction are both normal and would bury the genuine entries.
         if (event == EVENT_UNCLEAN) {
             CrashLogger.recordEvent(context, EVENT_UNCLEAN, details)
+            // Local guard (v5.3.0): two deaths in a row on the VLC player move this device to
+            // the Classic player until the next app version.
+            if (screen == com.ooustream.iptv.player.vlc.VlcPlaybackFragment::class.java.simpleName) {
+                val tripped = com.ooustream.iptv.player.PlayerEnginePrefs.noteVlcUncleanExit(context)
+                logger.logAppEvent("VLC_ENGINE_GUARD", "death on VLC player, tripped=$tripped")
+                if (tripped) CrashLogger.recordEvent(context, "VLC_ENGINE_GUARD", "Classic player until the next update")
+            }
         }
     }
 

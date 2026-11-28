@@ -377,7 +377,7 @@ class SeriesDetailFragment : Fragment() {
             progress = progress
         ) { resumeDeclined ->
             val forceBeginning = fromStart || resumeDeclined
-            val fragment = OoustreamPlaybackFragment.newInstance(
+            val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
                 streamUrl = url,
                 contentType = ContentType.SERIES,
                 streamId = episodeId,

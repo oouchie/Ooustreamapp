@@ -182,7 +182,7 @@ class CatchUpFragment : Fragment() {
     private fun play(show: Row.Show) {
         val channel = selectedChannel?.takeIf { it.stream.streamId == show.channelId } ?: return
         val url = viewModel.buildUrl(show.channelId, show.programme)
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = url,
             contentType = ContentType.VOD,
             streamId = show.channelId.toString(),

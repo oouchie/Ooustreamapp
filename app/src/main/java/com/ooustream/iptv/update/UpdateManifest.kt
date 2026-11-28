@@ -23,7 +23,11 @@ data class UpdateManifest(
     val changelog: String,
 
     @SerializedName("mandatory")
-    val mandatory: Boolean
+    val mandatory: Boolean,
+
+    /** Player engine defaults + kill switch (v5.3.0). Null when the block is absent. */
+    @SerializedName("player")
+    val player: com.ooustream.iptv.player.RemotePlayerConfig? = null
 ) {
     /**
      * Picks the right APK URL for this device's primary ABI, falling back to

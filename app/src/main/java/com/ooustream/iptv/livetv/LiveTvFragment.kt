@@ -944,7 +944,7 @@ class LiveTvFragment : Fragment(), KeyEventHandler {
         ChannelListHolder.channels = filteredChannels
         ChannelListHolder.currentIndex = idx
 
-        val fragment = OoustreamPlaybackFragment.newInstance(
+        val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
             streamUrl = url,
             contentType = ContentType.LIVE,
             streamId = channel.streamId.toString(),
