@@ -446,13 +446,14 @@ class MainActivity : FragmentActivity() {
             val fragment: androidx.fragment.app.Fragment = if (target.vlc) {
                 com.ooustream.iptv.player.vlc.VlcPlaybackFragment.newInstance(
                     streamUrl = url, contentType = type, streamId = target.id.toString(),
-                    streamName = name, streamIcon = icon, forceStartFromBeginning = true,
-                    verbose = target.verbose,
+                    streamName = name, streamIcon = icon, forceStartFromBeginning = target.startMs < 0,
+                    startPositionMs = target.startMs, verbose = target.verbose,
                 )
             } else {
                 OoustreamPlaybackFragment.newInstance(
                     streamUrl = url, contentType = type, streamId = target.id.toString(),
-                    streamName = name, streamIcon = icon, forceStartFromBeginning = true,
+                    streamName = name, streamIcon = icon, forceStartFromBeginning = target.startMs < 0,
+                    startPositionMs = target.startMs,
                 )
             }
             streamDiagnosticLogger.logAppEvent(

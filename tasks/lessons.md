@@ -70,3 +70,22 @@ advance with cached series info) attributes the write to the WRONG content.
 - **Rule:** when a user names a behaviour loosely ("the block", "the error", "that screen"), ask what
   the customer sees on screen (or for the photo/log) before offering code-level options. Pick the
   options from the symptom, not from the code I happen to have open.
+
+## 2026-11-29 — Don't identify a stick by `settings get secure android_id`
+- **Mistake:** told the owner their report "isn't .82" because `adb shell settings get secure android_id` on .82
+  (cd9aa456…) didn't match the report's Device ID (3a6fa453…). It WAS .82.
+- **Why:** on Android 8+ ANDROID_ID is per app signing key; the shell's value is not the app's. The report's
+  Device ID is the app's own `Settings.Secure.ANDROID_ID`.
+- **Rule:** match a report to a stick by model + RAM + version + the crash-log timeline (or ask), never by the
+  shell's android_id.
+
+## 2026-11-30 — A watchdog rule verified on a movie is not verified on live TV
+- **What happened:** the 8-second "silent connection" reconnect rule was built from a series-episode stall
+  and checked on one 35-minute episode. On the owner's stick it then reconnected FOX 5 (live) every
+  15-35 s until the error dialog: a live channel arrives in bursts with 8 s+ of no bytes between them
+  while the picture plays on. The owner found it, not me.
+- **Rule:** any change to stall/reconnect logic gets a run on BOTH a live channel and a file (10 min each,
+  count `SOURCE_*` lines) before it goes on a stick someone is watching. A rule keyed on "no bytes for
+  N seconds" is for files only unless live data shows the gap never reaches N.
+- **Also:** read the full Crashlytics thread dump before designing a fix. The 5.3.1 `vlc_cond_wait` ANR
+  looked like a network wait; the dump shows libVLC's audio output thread mid-call during teardown.

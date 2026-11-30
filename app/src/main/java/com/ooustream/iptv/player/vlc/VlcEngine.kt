@@ -28,6 +28,13 @@ import org.videolan.libvlc.util.VLCVideoLayout
  *  - R8 must keep `org.videolan.**` (proguard-rules.pro): libvlcjni.so finds its Java classes by
  *    name, and a stripped class exits the process on first use (v3.5.11).
  *  - One stream connection at a time: [play] stops the current input before opening the next.
+ *  - libVLC's stop()/release() NEVER run on the main thread. libvlc_media_player_stop joins the
+ *    input thread (input_Close → vlc_join); on a stream that stopped answering that join waits
+ *    for the network, and on the main thread it was an ANR — Crashlytics 5.3.1, 18 events /
+ *    11 users in a day, from the watchdog's reconnect, Back, a zap and the error dialog's Exit.
+ *    A stopped player is RETIRED instead: detached from the screen here, stopped and released
+ *    on its own background thread, and replaced by a fresh MediaPlayer at once. The next input
+ *    opens when the retired one has closed its connection, or after [REAP_WAIT_MS] at most.
  */
 class VlcEngine(
     context: Context,
@@ -56,10 +63,18 @@ class VlcEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val libVlc: LibVLC = LibVLC(appContext, buildInstanceOptions(verbose))
-    private val player: MediaPlayer = MediaPlayer(libVlc)
+    private var player: MediaPlayer = newPlayer(logInit = true)
     private var currentMedia: Media? = null
+    private var layout: VLCVideoLayout? = null
     private var viewsAttached = false
     private var released = false
+
+    /** Retired players still stopping on their own thread (main thread only). */
+    private var reapsInFlight = 0
+    private var reapSeq = 0
+    /** The open waiting for the retired player to let go of its connection. */
+    private var pendingStart: Runnable? = null
+    private val pendingStartTimeout = Runnable { runPendingStart() }
     /**
      * Bumped on every [play]. libVLC events are re-posted to the main thread, so an EndReached
      * of the stream we just left could otherwise land after the next one opened.
@@ -75,15 +90,19 @@ class VlcEngine(
     init {
         // Our name on every stream request (libVLC's default is "VLC/3.0.25 LibVLC/3.0.25").
         libVlc.setUserAgent("Ooustream", StreamingDataFactories.vlcUserAgent)
+    }
+
+    private fun newPlayer(logInit: Boolean = false): MediaPlayer = MediaPlayer(libVlc).also { p ->
         // Explicit device = stereo PCM + no encoded-output detection. Must be set on every
         // MediaPlayer; it is not an instance option.
-        val ok = player.setAudioOutputDevice(AUDIO_DEVICE_STEREO)
-        Log.w(TAG, "init libvlc=${LibVLC.version()} audioDevice=$AUDIO_DEVICE_STEREO ok=$ok")
-        player.setEventListener { event -> dispatch(event) }
+        val ok = p.setAudioOutputDevice(AUDIO_DEVICE_STEREO)
+        if (logInit || !ok) Log.w(TAG, "init libvlc=${LibVLC.version()} audioDevice=$AUDIO_DEVICE_STEREO ok=$ok")
+        p.setEventListener { event -> dispatch(event) }
     }
 
     fun attach(layout: VLCVideoLayout) {
         if (released || viewsAttached) return
+        this.layout = layout
         // (layout, displayManager, subtitles, textureView)
         player.attachViews(layout, null, true, false)
         viewsAttached = true
@@ -108,21 +127,73 @@ class VlcEngine(
             media.addOption(":start-time=${startPositionMs / 1000}")
         }
         currentMedia = media
-        player.media = media
         playRequestedAtMs = SystemClock.elapsedRealtime()
-        player.play()
+        val target = player
+        val start = Runnable {
+            if (released || currentMedia !== media || player !== target) return@Runnable
+            player.media = media
+            player.play()
+        }
+        if (reapsInFlight == 0) {
+            start.run()
+        } else {
+            // A retired player is still closing its connection: a 1-connection account must not
+            // hold two streams, so wait for it, but never longer than REAP_WAIT_MS.
+            pendingStart = start
+            mainHandler.postDelayed(pendingStartTimeout, REAP_WAIT_MS)
+        }
     }
 
-    /** Stops the input and closes its connection. Returns how long libVLC took, in ms. */
+    private fun runPendingStart() {
+        mainHandler.removeCallbacks(pendingStartTimeout)
+        val r = pendingStart ?: return
+        pendingStart = null
+        r.run()
+    }
+
+    /**
+     * Stops the input. The player is retired (stopped + released off the main thread) and a
+     * fresh one takes its place. Returns how long the MAIN thread spent here, in ms.
+     */
     fun stop(): Long {
         if (released) return 0L
         val media = currentMedia ?: return 0L
         val t0 = SystemClock.elapsedRealtime()
-        try { player.stop() } catch (e: Exception) { Log.w(TAG, "stop failed: $e") }
         generation++   // nothing the stopped stream reported may act after this
         currentMedia = null
-        try { media.release() } catch (_: Exception) {}
+        pendingStart = null
+        mainHandler.removeCallbacks(pendingStartTimeout)
+        retire(player, media, alsoReleaseLibVlc = false)
+        player = newPlayer()
+        if (viewsAttached) layout?.let { player.attachViews(it, null, true, false) }
         return SystemClock.elapsedRealtime() - t0
+    }
+
+    /**
+     * Detaches [old] from the screen here (main thread, like attachViews), then stops and
+     * releases it on a thread of its own: one stuck stream must not hold up the next one's
+     * release, so this is a thread per player, not a shared queue.
+     */
+    private fun retire(old: MediaPlayer, media: Media?, alsoReleaseLibVlc: Boolean) {
+        try { old.setEventListener(null) } catch (_: Exception) {}
+        try { if (viewsAttached) old.detachViews() } catch (_: Exception) {}
+        reapsInFlight++
+        val id = ++reapSeq
+        val instance = if (alsoReleaseLibVlc) libVlc else null
+        Thread({
+            val t0 = SystemClock.elapsedRealtime()
+            try { old.stop() } catch (e: Exception) { Log.w(TAG, "stop failed: $e") }
+            val stopMs = SystemClock.elapsedRealtime() - t0
+            try { old.release() } catch (_: Exception) {}
+            try { media?.release() } catch (_: Exception) {}
+            try { instance?.release() } catch (_: Exception) {}
+            // Before this change a stop this slow was a frozen remote, then an ANR.
+            if (stopMs >= SLOW_STOP_LOG_MS) Log.w(TAG, "SLOW_STOP ms=$stopMs reaper=$id")
+            mainHandler.post {
+                reapsInFlight--
+                if (reapsInFlight == 0) runPendingStart()
+            }
+        }, "vlc-reaper-$id").apply { isDaemon = true }.start()
     }
 
     fun pause() { if (!released && player.isPlaying) player.pause() }
@@ -221,19 +292,24 @@ class VlcEngine(
 
     // ── Release ─────────────────────────────────────────────────────────────────────────────
 
-    /** stop → detachViews → release player → release LibVLC. Returns the stop latency in ms. */
+    /**
+     * detachViews here, then stop → release player → release LibVLC on the player's own
+     * background thread (same order as before, off the main thread). Returns main-thread ms.
+     */
     fun release(): Long {
         if (released) return 0L
-        val stopMs = stop()
+        val t0 = SystemClock.elapsedRealtime()
         released = true
         listener = null
+        generation++
+        pendingStart = null
         mainHandler.removeCallbacksAndMessages(null)
-        try { player.setEventListener(null) } catch (_: Exception) {}
-        try { if (viewsAttached) player.detachViews() } catch (_: Exception) {}
+        val media = currentMedia
+        currentMedia = null
+        retire(player, media, alsoReleaseLibVlc = true)
         viewsAttached = false
-        try { player.release() } catch (_: Exception) {}
-        try { libVlc.release() } catch (_: Exception) {}
-        return stopMs
+        layout = null
+        return SystemClock.elapsedRealtime() - t0
     }
 
     // ── Events ──────────────────────────────────────────────────────────────────────────────
@@ -275,6 +351,9 @@ class VlcEngine(
         // no stall in 5 min of a 16–30 Mbps episode with them.
         private const val LIVE_CACHING_MS = 1500
         private const val VOD_CACHING_MS = 1500
+        /** Longest the next open waits for a retired player to close its connection. */
+        private const val REAP_WAIT_MS = 1500L
+        private const val SLOW_STOP_LOG_MS = 1000L
 
         val libVlcVersion: String get() = try { LibVLC.version() } catch (_: Throwable) { "unknown" }
 

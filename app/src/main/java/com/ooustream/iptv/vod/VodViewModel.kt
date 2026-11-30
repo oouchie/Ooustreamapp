@@ -245,4 +245,22 @@ class VodViewModel @Inject constructor(
             }
         }
     }
+
+    /**
+     * Progress for one more page of the grid, merged into what is already loaded. An unchanged
+     * map is not re-emitted, so a page with no watched titles costs no grid rebuild.
+     */
+    fun loadMoreWatchProgress(movieIds: List<Int>) {
+        if (movieIds.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val more = watchProgressRepository.getProgressForIds(movieIds.map { it.toString() })
+                if (more.isNotEmpty()) {
+                    _watchProgressMap.value = _watchProgressMap.value + more.associateBy { it.streamId }
+                }
+            } catch (_: Exception) {
+                // Non-critical
+            }
+        }
+    }
 }

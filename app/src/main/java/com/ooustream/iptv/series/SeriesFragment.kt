@@ -50,6 +50,9 @@ class SeriesFragment : Fragment(), KeyEventHandler {
     private var filteredSeries: List<com.ooustream.iptv.data.model.Series> = emptyList()
     private var categoryAdapter: CategoryListAdapter? = null
     private var updatePending = false
+    /** How much of the category the grid shows; grows as the viewer nears the end. */
+    private val pager = com.ooustream.iptv.common.GridPager()
+    private var matchingSeries: List<com.ooustream.iptv.data.model.Series> = emptyList()
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         return inflater.inflate(R.layout.fragment_series, container, false)
@@ -136,6 +139,7 @@ class SeriesFragment : Fragment(), KeyEventHandler {
             resources.getDimensionPixelSize(R.dimen.poster_grid_v_spacing)
         )
         val posterAdapter = ArrayObjectAdapter(PosterPresenter())
+        TouchGridSetup.onPositionChanged(posterGrid) { pos -> loadMoreIfNearEnd(posterAdapter, posterGrid, pos) }
 
         // Show shimmer skeletons while loading
         val skeletonAdapter = ArrayObjectAdapter(PosterSkeletonPresenter())
@@ -333,21 +337,14 @@ class SeriesFragment : Fragment(), KeyEventHandler {
         } else {
             series.filter { it.name.contains(searchFilter, ignoreCase = true) }
         }
-        // Same cap as the Movies grid: "Recently Added" held 34,533 series on 2026-11-04.
-        filteredSeries = if (matching.size > MAX_GRID_ITEMS) matching.take(MAX_GRID_ITEMS) else matching
-        updateCapNote(matching.size)
+        // Same paging as the Movies grid ("Recently Added" held 34,533 series on 2026-11-04):
+        // one page of cards now, the next when the viewer nears the end (loadMoreIfNearEnd).
+        pager.sync(series, searchFilter)
+        matchingSeries = matching
+        filteredSeries = if (matching.size > pager.limit) matching.subList(0, pager.limit) else matching
+        updateCapNote(filteredSeries.size, matching.size)
         val savedPos = TouchGridSetup.currentPosition(grid)
-        val newItems = filteredSeries.map { s ->
-            PosterItem(
-                id = s.seriesId,
-                title = s.name,
-                imageUrl = s.cover,
-                rating = s.rating,
-                extension = null,
-                type = "series",
-                tmdbId = s.tmdbId
-            )
-        }
+        val newItems = filteredSeries.map { toPosterItem(it) }
         posterAdapter.setItems(newItems, null)
         // Leanback GridLayoutManager crash guard (IndexOutOfBoundsException: Invalid item position -1).
         // setItems(..., null) calls notifyDataSetChanged(), which schedules a DEFERRED layout pass.
@@ -362,16 +359,38 @@ class SeriesFragment : Fragment(), KeyEventHandler {
         }
     }
 
-    /** Swaps the hint line for the "first 3,000" note while a list is cut short. */
-    private fun updateCapNote(total: Int) {
+    private fun toPosterItem(s: com.ooustream.iptv.data.model.Series) = PosterItem(
+        id = s.seriesId,
+        title = s.name,
+        imageUrl = s.cover,
+        rating = s.rating,
+        extension = null,
+        type = "series",
+        tmdbId = s.tmdbId
+    )
+
+    /** Appends the next page of cards when the cursor / scroll position is near the last one. */
+    private fun loadMoreIfNearEnd(posterAdapter: ArrayObjectAdapter, grid: RecyclerView, position: Int) {
+        if (!isAdded || view == null || grid.isComputingLayout) return
+        val all = matchingSeries
+        val shown = posterAdapter.size()
+        // The adapter and the list must describe the same thing (a category switch is in flight otherwise).
+        if (shown != filteredSeries.size || !pager.shouldGrow(position, shown, all.size)) return
+        val range = pager.grow(shown, all.size) ?: return
+        filteredSeries = all.subList(0, pager.limit)
+        posterAdapter.addAll(shown, all.subList(range.first, range.last + 1).map { toPosterItem(it) })
+        updateCapNote(filteredSeries.size, all.size)
+    }
+
+    /** Says how far into a long list the grid is, while more series are still to come. */
+    private fun updateCapNote(shown: Int, total: Int) {
         val hints = view?.findViewById<TextView>(R.id.series_nav_hints) ?: return
         val isTv = DeviceUtils.isTV(requireContext())
-        if (total > MAX_GRID_ITEMS) {
-            val where = if (isTv) "Select the search icon at the top" else "Tap the search icon at the top"
+        if (shown < total) {
             hints.text = String.format(
                 java.util.Locale.US,
-                "Showing the first %,d of %,d series. %s and type a name to find any of them.",
-                MAX_GRID_ITEMS, total, where
+                "Showing %,d of %,d series. Keep scrolling for more, or use the search icon to jump to a name.",
+                shown, total
             )
             hints.visibility = View.VISIBLE
         } else {
@@ -450,7 +469,6 @@ class SeriesFragment : Fragment(), KeyEventHandler {
 
     companion object {
         private const val ARG_CATEGORY_ID = "category_id"
-        private const val MAX_GRID_ITEMS = 3_000
         private const val NAV_HINTS = "OK: Series Detail \u2022 Long-press: More Info \u2022 Back: Home"
 
         fun newInstance(categoryId: String?): SeriesFragment = SeriesFragment().apply {

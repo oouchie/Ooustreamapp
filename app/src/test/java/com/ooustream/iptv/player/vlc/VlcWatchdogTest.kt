@@ -5,8 +5,63 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VlcWatchdogTest {
-    private fun s(t: Long, bytes: Long, pics: Long, audio: Long = 0, video: Boolean = true, paused: Boolean = false, pos: Long = 0) =
-        VlcWatchdog.Sample(t, bytes, pos, pics, audio, video, paused)
+    private fun s(t: Long, bytes: Long, pics: Long, audio: Long = 0, video: Boolean = true, paused: Boolean = false, pos: Long = 0,
+                  remaining: Long = Long.MAX_VALUE) =
+        VlcWatchdog.Sample(t, bytes, pos, pics, audio, video, paused, remaining)
+
+    /** 10s of healthy ~10 Mbps playback (1.25MB per second of media) from [pos0]. */
+    private fun playHealthy(w: VlcWatchdog, pos0: Long = 965_000, remaining: Long = Long.MAX_VALUE): Long {
+        w.check(s(0, 0, 0, pos = pos0, remaining = remaining))
+        for (i in 1..10) assertEquals(Verdict.OK,
+            w.check(s(i * 1000L, i * 1_250_000L, i * 24L, pos = pos0 + i * 1000L, remaining = remaining - i * 1000L)))
+        return 12_500_000L
+    }
+
+    /** .82 2026-11-29: bytes stop, the picture keeps playing from the buffer: reopen at 8s, not after a 30s freeze. */
+    @Test fun silentConnectionReopensWhileStillPlaying() {
+        val w = VlcWatchdog(30_000)
+        val bytes = playHealthy(w)
+        for (i in 11..17) assertEquals("t=$i", Verdict.OK,
+            w.check(s(i * 1000L, bytes, i * 24L, pos = 965_000 + i * 1000L)))
+        assertEquals(Verdict.SOURCE_SILENT, w.check(s(18_000, bytes, 18 * 24L, pos = 983_000)))
+    }
+
+    /**
+     * .82 2026-11-30, FOX 5: a live channel arrives in bursts with 8s+ of no bytes between them
+     * while the picture plays on. With the rule on (the first test build) this reconnected a
+     * healthy channel every 15-35s; live runs with the rule off.
+     */
+    @Test fun liveBurstsNeverCountAsSilence() {
+        val w = VlcWatchdog(15_000, silentReconnectMs = VlcWatchdog.SILENT_NEVER)
+        var bytes = playHealthy(w)
+        for (i in 11..130) {
+            if (i % 12 == 0) bytes += 14_000_000L   // one burst every 12s
+            assertEquals("t=$i", Verdict.OK,
+                w.check(s(i * 1000L, bytes, i * 60L, pos = 965_000 + i * 1000L)))
+        }
+    }
+
+    @Test fun silenceNearTheEndIsNormal() {
+        val w = VlcWatchdog(30_000)
+        val bytes = playHealthy(w, remaining = 120_000)
+        for (i in 11..40) assertEquals("t=$i", Verdict.OK,
+            w.check(s(i * 1000L, bytes, i * 24L, pos = 965_000 + i * 1000L, remaining = 120_000 - i * 1000L)))
+    }
+
+    @Test fun pausedIsNeverSilent() {
+        val w = VlcWatchdog(30_000)
+        val bytes = playHealthy(w)
+        for (i in 11..60) assertEquals(Verdict.OK, w.check(s(i * 1000L, bytes, 240, pos = 975_000, paused = true)))
+    }
+
+    /** After the reopen, nothing fires early until playback has started again. */
+    @Test fun reopenWaitsForPlaybackBeforeTheSilentRule() {
+        val w = VlcWatchdog(30_000)
+        playHealthy(w)
+        w.reset()
+        w.check(s(20_000, 0, 0, pos = 975_000))
+        for (i in 21..33) assertEquals("t=$i", Verdict.WAITING, w.check(s(i * 1000L, 0, 0, pos = 975_000)))
+    }
 
     @Test fun progressingIsOkEvenWithoutNewBytes() {
         val w = VlcWatchdog(30_000)

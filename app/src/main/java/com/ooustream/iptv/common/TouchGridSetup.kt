@@ -37,6 +37,26 @@ object TouchGridSetup {
         }
     }
 
+    /**
+     * Runs [onMove] (posted, never inside a layout or scroll pass) whenever the cursor (TV) or
+     * the scroll position (phone) changes, with the current position. For grids that load more
+     * as the viewer nears the end.
+     */
+    fun onPositionChanged(grid: RecyclerView, onMove: (position: Int) -> Unit) {
+        val notify = Runnable { onMove(currentPosition(grid)) }
+        val post = { grid.removeCallbacks(notify); grid.post(notify); Unit }
+        if (grid is VerticalGridView) {
+            grid.addOnChildViewHolderSelectedListener(object : androidx.leanback.widget.OnChildViewHolderSelectedListener() {
+                override fun onChildViewHolderSelected(
+                    parent: RecyclerView, child: RecyclerView.ViewHolder?, position: Int, subposition: Int
+                ) { post() }
+            })
+        }
+        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) { if (dy > 0) post() }
+        })
+    }
+
     /** Move selection (TV) / scroll position (phone) to [position], clamped. */
     fun setSelected(grid: RecyclerView, position: Int, itemCount: Int) {
         if (itemCount <= 0) return

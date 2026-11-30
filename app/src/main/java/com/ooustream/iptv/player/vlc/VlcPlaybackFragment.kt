@@ -245,7 +245,13 @@ class VlcPlaybackFragment : Fragment(), KeyEventHandler {
             val (channels, idx) = ChannelListHolder.consume()
             if (channels.isNotEmpty()) viewModel.setChannels(channels, idx)
         }
-        watchdog = VlcWatchdog(supplyStallMs = if (isLive) STALL_TIMEOUT_LIVE_MS else STALL_TIMEOUT_VOD_MS)
+        watchdog = VlcWatchdog(
+            supplyStallMs = if (isLive) STALL_TIMEOUT_LIVE_MS else STALL_TIMEOUT_VOD_MS,
+            // The silent-connection rule is for files only. A live channel arrives in bursts with
+            // 8s+ of no bytes between them while the picture plays on (FOX 5 on .82, 2026-11-30:
+            // the rule reconnected a healthy channel every 15-35s until the error dialog).
+            silentReconnectMs = if (isLive) VlcWatchdog.SILENT_NEVER else VlcWatchdog.SILENT_RECONNECT_MS,
+        )
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, state: Bundle?): View {
@@ -1311,6 +1317,9 @@ class VlcPlaybackFragment : Fragment(), KeyEventHandler {
                 delay(1000)
                 n++
                 val eng = engine ?: continue
+                // Stopped behind the screensaver / Home: nothing to update, and a STATS line every
+                // 5s rolled the stick's log buffer past the evidence (2026-11-29, .82).
+                if (stoppedInBackground) continue
                 val bar = controlsBar
                 val pos = eng.positionMs
                 val length = eng.lengthMs
@@ -1354,6 +1363,8 @@ class VlcPlaybackFragment : Fragment(), KeyEventHandler {
             playedAudioBuffers = s.playedAbuffers.toLong(),
             hasVideo = eng.hasVideoTrack || firstFrameShown,
             userPaused = userPaused || pendingSeekTargetMs >= 0,
+            remainingMs = eng.lengthMs.takeIf { !isLive && it > 0 }
+                ?.let { it - eng.positionMs } ?: Long.MAX_VALUE,
         ))
         val healthy = watchdog.healthySinceMs
         if (healthy > 0) seekTargetPendingMs = -1L
@@ -1367,6 +1378,11 @@ class VlcPlaybackFragment : Fragment(), KeyEventHandler {
                     "firstFrame=$firstFrameShown")
                 streamDiagnosticLogger.logAppEvent("SOURCE_STALL", "engine=vlc, retry=$retryCount, channel=${viewModel.streamName}")
                 recover("source_stall", probeFirst = !firstFrameShown)
+            }
+            VlcWatchdog.Verdict.SOURCE_SILENT -> {
+                log("SOURCE_SILENT", "pos=${eng.positionMs} read=${s.readBytes / 1024}KB shown=${s.displayedPictures}")
+                streamDiagnosticLogger.logAppEvent("SOURCE_SILENT", "engine=vlc, retry=$retryCount, channel=${viewModel.streamName}")
+                recover("source_silent", probeFirst = false)
             }
             VlcWatchdog.Verdict.FROZEN_PICTURE -> {
                 log("FROZEN_PICTURE", "pos=${eng.positionMs} read=${s.readBytes / 1024}KB shown=${s.displayedPictures} " +

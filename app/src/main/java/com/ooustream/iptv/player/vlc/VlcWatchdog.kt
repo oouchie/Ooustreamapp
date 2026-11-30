@@ -26,14 +26,24 @@ package com.ooustream.iptv.player.vlc
  *  - an open that has read zero bytes after [OPEN_NO_BYTES_MS] (the retry that followed got
  *    nothing for 30s; a slow 4K start had bytes well before 15s).
  *
+ *  - [Verdict.SOURCE_SILENT]: playback has started and the title's read rate is known, yet no
+ *    byte has arrived for [silentReconnectMs], even though the picture may still be playing from
+ *    the buffer. On .82 (2026-11-29, Fire Country S1E13, 1080p ~10 Mbps through a VPN) the
+ *    connection went silent without closing: libVLC played 11s from its buffer, the picture froze,
+ *    and the 30s rule reopened it 28s later; the new connection pulled 20+ Mbps at once. While
+ *    playing, libVLC reads as it consumes (steady 8-13 Mbps for minutes), so a long silence
+ *    with a known rate means a dead connection. Not within [END_GUARD_MS] of the end, where the
+ *    whole file may already be read.
+ *
  * The caller resets it on every open, seek, resume and recovery.
  */
 class VlcWatchdog(
     private val supplyStallMs: Long,
     private val frozenMs: Long = 10_000L,
     private val startFrozenMs: Long = 40_000L,
+    private val silentReconnectMs: Long = SILENT_RECONNECT_MS,
 ) {
-    enum class Verdict { OK, WAITING, SUPPLY_STALL, FROZEN_PICTURE }
+    enum class Verdict { OK, WAITING, SUPPLY_STALL, FROZEN_PICTURE, SOURCE_SILENT }
 
     data class Sample(
         val nowMs: Long,
@@ -44,6 +54,8 @@ class VlcWatchdog(
         val hasVideo: Boolean,
         /** The viewer paused: nothing is expected to move. */
         val userPaused: Boolean,
+        /** Length minus position; [Long.MAX_VALUE] when unknown (live). */
+        val remainingMs: Long = Long.MAX_VALUE,
     )
 
     private var baseline: Sample? = null
@@ -92,6 +104,12 @@ class VlcWatchdog(
             rateBytes += newBytes
             rateMediaMs += posDelta
         }
+        val rateKnown = rateMediaMs >= MIN_RATE_MEDIA_MS
+        val starvedFor = s.nowMs - bytesAtMs
+        if (started && rateKnown && starvedFor >= silentReconnectMs && s.remainingMs > END_GUARD_MS) {
+            healthySinceMs = 0L
+            return Verdict.SOURCE_SILENT
+        }
         if (progress) {
             progressAtMs = s.nowMs
             bytesSinceProgress = 0L
@@ -102,8 +120,6 @@ class VlcWatchdog(
         healthySinceMs = 0L
         bytesSinceProgress += newBytes.coerceAtLeast(0L)
         val stillFor = s.nowMs - progressAtMs
-        val starvedFor = s.nowMs - bytesAtMs
-        val rateKnown = rateMediaMs >= MIN_RATE_MEDIA_MS
         val frozenAfter = if (started && rateKnown) frozenMs else startFrozenMs
         val frozenBytes = if (rateKnown)
             maxOf(FROZEN_MIN_BYTES, (rateBytes.toDouble() / rateMediaMs * frozenMs * 1.5).toLong())
@@ -128,5 +144,11 @@ class VlcWatchdog(
         const val MAX_RATE_STEP_MS = 5_000L
         const val SEEK_STALL_MS = 10_000L
         const val OPEN_NO_BYTES_MS = 15_000L
+        /** No byte for this long while playing = the connection is dead; reopen before the buffer runs out. */
+        const val SILENT_RECONNECT_MS = 8_000L
+        /** Live: the silent-connection rule is off (bursty delivery is normal there). */
+        const val SILENT_NEVER = Long.MAX_VALUE
+        /** Near the end the whole file may already be read: silence is normal there. */
+        const val END_GUARD_MS = 180_000L
     }
 }

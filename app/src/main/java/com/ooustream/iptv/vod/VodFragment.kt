@@ -52,6 +52,9 @@ class VodFragment : Fragment(), KeyEventHandler {
     private var filteredMovies: List<com.ooustream.iptv.data.model.VodStream> = emptyList()
     private var categoryAdapter: CategoryListAdapter? = null
     private var updatePending = false
+    /** How much of the category the grid shows; grows as the viewer nears the end. */
+    private val pager = com.ooustream.iptv.common.GridPager()
+    private var matchingMovies: List<com.ooustream.iptv.data.model.VodStream> = emptyList()
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         return inflater.inflate(R.layout.fragment_vod, container, false)
@@ -149,6 +152,7 @@ class VodFragment : Fragment(), KeyEventHandler {
             resources.getDimensionPixelSize(R.dimen.poster_grid_v_spacing)
         )
         val posterAdapter = ArrayObjectAdapter(PosterPresenter())
+        TouchGridSetup.onPositionChanged(posterGrid) { pos -> loadMoreIfNearEnd(posterAdapter, posterGrid, pos) }
 
         // Show shimmer skeletons while loading
         val skeletonAdapter = ArrayObjectAdapter(PosterSkeletonPresenter())
@@ -269,7 +273,7 @@ class VodFragment : Fragment(), KeyEventHandler {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.movies.collect { movies ->
                     updateMovieList(posterAdapter)
-                    // Watch progress for the titles actually on screen (at most MAX_GRID_ITEMS).
+                    // Watch progress for the titles actually on screen (one page at first).
                     // updateMovieList can defer itself mid-layout; then the deferred pass shows
                     // the new list and onResume / the next emission loads its progress.
                     viewModel.loadWatchProgress(filteredMovies.map { it.streamId })
@@ -375,25 +379,14 @@ class VodFragment : Fragment(), KeyEventHandler {
             movies.filter { it.name.contains(searchFilter, ignoreCase = true) }
         }
         // A category can hold over 100k titles (bp-v2's adult categories, 2026-11-04). Building
-        // a card for each filled the heap and froze the screen, so the grid shows the first
-        // MAX_GRID_ITEMS and the note points at the search box, which still searches all of them.
-        filteredMovies = if (matching.size > MAX_GRID_ITEMS) matching.take(MAX_GRID_ITEMS) else matching
-        updateCapNote(matching.size)
+        // a card for each at once filled the heap and froze the screen, so cards are built a page
+        // at a time: one page now, the next when the viewer nears the end (loadMoreIfNearEnd).
+        pager.sync(movies, searchFilter)
+        matchingMovies = matching
+        filteredMovies = if (matching.size > pager.limit) matching.subList(0, pager.limit) else matching
+        updateCapNote(filteredMovies.size, matching.size)
         val savedPos = TouchGridSetup.currentPosition(grid)
-        val newItems = filteredMovies.map { movie ->
-            val progress = progressMap[movie.streamId.toString()]
-            PosterItem(
-                id = movie.streamId,
-                title = movie.name,
-                imageUrl = movie.streamIcon,
-                rating = movie.rating,
-                extension = movie.containerExtension,
-                type = "vod",
-                watchCompleted = progress?.completed == true,
-                watchProgress = progress?.progressPercent ?: 0f,
-                tmdbId = movie.tmdbId
-            )
-        }
+        val newItems = filteredMovies.map { toPosterItem(it, progressMap) }
         posterAdapter.setItems(newItems, null)
         // Leanback GridLayoutManager crash guard (IndexOutOfBoundsException: Invalid item position -1).
         // setItems(..., null) calls notifyDataSetChanged(), which schedules a DEFERRED layout pass.
@@ -408,16 +401,49 @@ class VodFragment : Fragment(), KeyEventHandler {
         }
     }
 
-    /** Swaps the hint line for the "first 3,000" note while a list is cut short. */
-    private fun updateCapNote(total: Int) {
+    private fun toPosterItem(
+        movie: com.ooustream.iptv.data.model.VodStream,
+        progressMap: Map<String, com.ooustream.iptv.data.local.entity.WatchProgressEntity>,
+    ): PosterItem {
+        val progress = progressMap[movie.streamId.toString()]
+        return PosterItem(
+            id = movie.streamId,
+            title = movie.name,
+            imageUrl = movie.streamIcon,
+            rating = movie.rating,
+            extension = movie.containerExtension,
+            type = "vod",
+            watchCompleted = progress?.completed == true,
+            watchProgress = progress?.progressPercent ?: 0f,
+            tmdbId = movie.tmdbId
+        )
+    }
+
+    /** Appends the next page of cards when the cursor / scroll position is near the last one. */
+    private fun loadMoreIfNearEnd(posterAdapter: ArrayObjectAdapter, grid: RecyclerView, position: Int) {
+        if (!isAdded || view == null || grid.isComputingLayout) return
+        val all = matchingMovies
+        val shown = posterAdapter.size()
+        // The adapter and the list must describe the same thing (a category switch is in flight otherwise).
+        if (shown != filteredMovies.size || !pager.shouldGrow(position, shown, all.size)) return
+        val range = pager.grow(shown, all.size) ?: return
+        val more = all.subList(range.first, range.last + 1)
+        filteredMovies = all.subList(0, pager.limit)
+        val progressMap = viewModel.watchProgressMap.value
+        posterAdapter.addAll(shown, more.map { toPosterItem(it, progressMap) })
+        updateCapNote(filteredMovies.size, all.size)
+        viewModel.loadMoreWatchProgress(more.map { it.streamId })
+    }
+
+    /** Says how far into a long list the grid is, while more titles are still to come. */
+    private fun updateCapNote(shown: Int, total: Int) {
         val hints = view?.findViewById<TextView>(R.id.vod_nav_hints) ?: return
         val isTv = DeviceUtils.isTV(requireContext())
-        if (total > MAX_GRID_ITEMS) {
-            val where = if (isTv) "Select the search icon at the top" else "Tap the search icon at the top"
+        if (shown < total) {
             hints.text = String.format(
                 java.util.Locale.US,
-                "Showing the first %,d of %,d titles. %s and type a name to find any of them.",
-                MAX_GRID_ITEMS, total, where
+                "Showing %,d of %,d titles. Keep scrolling for more, or use the search icon to jump to a name.",
+                shown, total
             )
             hints.visibility = View.VISIBLE
         } else {
@@ -512,7 +538,6 @@ class VodFragment : Fragment(), KeyEventHandler {
 
     companion object {
         private const val ARG_CATEGORY_ID = "category_id"
-        private const val MAX_GRID_ITEMS = 3_000
         private const val NAV_HINTS = "OK: Play Movie \u2022 Long-press: More Info \u2022 Back: Home"
 
         fun newInstance(categoryId: String?): VodFragment = VodFragment().apply {

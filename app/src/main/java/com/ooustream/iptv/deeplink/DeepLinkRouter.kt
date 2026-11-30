@@ -24,6 +24,7 @@ sealed class DeepLinkTarget {
      * By name (the app resolves the id and file type from the catalogue, id = 0):
      *   ooustream://playtest/find/vod?q=back+to+the+future&engine=vlc   (&p=4k for the "4K: " copy)
      *   ooustream://playtest/find/series?q=ted+lasso&s=3&e=4&engine=classic
+     * `t=7090` starts a VOD/series title at that second (both players).
      * `v=1` turns on libVLC's verbose logcat output. Needs a signed-in app, like every deep link.
      */
     data class PlayTest(
@@ -37,6 +38,8 @@ sealed class DeepLinkTarget {
         val episode: Int = 0,
         /** `p=4k`: only catalogue names that start with this tag ("4K: Black and Blue (2019)"). */
         val namePrefix: String? = null,
+        /** `t=<seconds>`: start a VOD/series title there (both players), -1 = from the beginning. */
+        val startMs: Long = -1L,
     ) : DeepLinkTarget()
 }
 
@@ -113,6 +116,7 @@ object DeepLinkRouter {
                     season = uri.getQueryParameter("s")?.toIntOrNull() ?: 0,
                     episode = uri.getQueryParameter("e")?.toIntOrNull() ?: 0,
                     namePrefix = uri.getQueryParameter("p")?.trim()?.take(8)?.takeIf { it.isNotEmpty() },
+                    startMs = uri.getQueryParameter("t")?.toLongOrNull()?.takeIf { it > 0 }?.times(1000) ?: -1L,
                 )
             }
             else -> null

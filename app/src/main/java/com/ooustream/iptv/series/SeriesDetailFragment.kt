@@ -367,8 +367,12 @@ class SeriesDetailFragment : Fragment() {
         val iconUrl = episode.info?.movieImage
             ?: viewModel.seriesInfo.value?.info?.cover ?: ""
         val episodeId = episode.id ?: ""
+        // The provider's own show name, not the opening argument: the Hub's Pick Up row opens
+        // this page with a saved EPISODE title ("Show – S1 E12 – Name"), which then compounded
+        // into the player's title and series name.
+        val showName = viewModel.seriesInfo.value?.info?.name?.takeIf { it.isNotBlank() } ?: seriesName
         val epName = com.ooustream.iptv.common.MediaTitleFormatter.episodeTitle(
-            seriesName, episode.title, episode.episodeNum, seasonNum = episode.season ?: 0
+            showName, episode.title, episode.episodeNum, seasonNum = episode.season ?: 0
         )
         // "Start over" skips the silent resume (and its "Resuming from" toast) entirely.
         val progress = if (fromStart) null else viewModel.episodeWatchProgress.value[episodeId]
@@ -387,7 +391,7 @@ class SeriesDetailFragment : Fragment() {
                 seasonNum = episode.season ?: 0,
                 episodeNum = episode.episodeNum,
                 forceStartFromBeginning = forceBeginning,
-                seriesName = seriesName
+                seriesName = showName
             )
             requireActivity().supportFragmentManager.beginTransaction().apply {
                 FragmentTransitions.apply(this, TransitionDirection.PLAYER)

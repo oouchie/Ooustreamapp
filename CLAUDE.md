@@ -16,7 +16,7 @@ Native Kotlin/Leanback IPTV app for Android TV (Fire TV Stick primary target).
 - **Tech**: Kotlin 2.2 (KSP2, Hilt 2.57, Room 2.7), Compose for TV (Home, Movies, Series, Live TV screens since v5.2.0), Leanback, Media3 1.10.0 ExoPlayer, local FFmpeg video+audio extension (built from PR #1591), Hilt, Room, Retrofit, Coil
 - **Min SDK**: 23 | **Target SDK**: 36 | **compileSdk**: 36 | **AGP**: 8.7.3
 - **Theme**: Dark TV (#0A0A0A bg), gold focus (#FFC107), corner brackets
-- **Current Version**: 5.3.1 (versionCode 121)
+- **Current Version**: 5.3.2 (versionCode 122)
 
 > ⚠️ **`update.json` is now a SUPPORT contract, not just the OTA manifest.** The
 > customer portal's AI support assistant fetches it live
@@ -598,6 +598,46 @@ Fire TV Stick has 1GB RAM. Total feature overhead: ~3-6MB. Audio-only mode saves
 - Test migrations by installing the old APK, creating data, then installing the new APK — verify favorites, watch progress, and series tracking survive.
 
 ## Version Release History
+
+- **v5.3.2 (versionCode 122, 2026-11-30) — VLC stop/release off the main thread, silent-connection reconnect
+  for files, Movies/Series lists page past 3,000.**
+  **(1) The 5.3.1 ANR.** Crashlytics issue `32c92b78…` ("[libvlc.so] vlc_cond_wait", 18 events / 11 users on
+  2026-11-29): main thread in `VlcEngine.stop → libvlc_media_player_stop → input_Close → vlc_join`, from the
+  watchdog's `recover()` (8), Back / `onStop` (7), a zap (2) and the error dialog's Exit (1). Every libVLC
+  stop ran on the main thread. Now `VlcEngine` RETIRES a stopped player: `detachViews` on main, then
+  stop → release (and `LibVLC.release` on the final one) on its own `vlc-reaper-N` thread, and a fresh
+  `MediaPlayer` is attached at once. The next `play()` waits for the retired player to close its connection
+  (one-connection accounts), `REAP_WAIT_MS` = 1.5s at most. A stop that took ≥1s logs `SLOW_STOP ms=`.
+  Rule: libVLC `stop()` / `release()` never run on the main thread.
+  **(2) `VlcWatchdog.Verdict.SOURCE_SILENT`** (files only): started, read rate known, no byte for 8s, more
+  than 180s from the end → reconnect at the position. From Fire Country S1E13 on .82 (2026-11-29): the
+  connection went silent without closing and the 30s rule took 28s to reopen it. **Off for LIVE**
+  (`SILENT_NEVER`): live bytes arrive in bursts with 8s+ gaps while the picture plays, and a test build
+  reconnected FOX 5 every 15-35s until the error dialog. Events `SOURCE_SILENT` (logcat + diagnostic log).
+  **(3) Movies / Series grids page instead of stopping at 3,000** (`common/GridPager.kt`, JUnit
+  `GridPagerTest`; `TouchGridSetup.onPositionChanged`): one 3,000-card page, the next appended
+  (`ArrayObjectAdapter.addAll`) when the cursor is within 60 cards of the end; the note reads "Showing 3,000
+  of 14,936 titles. Keep scrolling for more…". A new category or search text starts again at one page; the
+  same list keeps what was loaded. `VodViewModel.loadMoreWatchProgress` merges progress for the new page.
+  **(4) Smaller:** `SeriesDetailFragment.playEpisode` takes the show name from `get_series_info`, not the
+  opening argument (the Hub's Pick Up row passed a saved EPISODE title, which compounded); no STATS log line
+  every 5s while stopped in the background; playtest links take `t=<seconds>`.
+  **Device-verified on .82 (AFTKRT, the 5.3.2 release build, 2026-11-30 17:47-18:20):** 9 channel changes
+  incl. a 5-press burst and two radio channels (first picture 1.3-2.6s, no `SLOW_STOP`); Back from live
+  (main thread 2ms) and from a movie (39ms); Home mid-play and back; Inconceivable 21.5 Mbps from 10:00 for
+  5 min with a seek, 0 `SOURCE_*`; Ted Lasso S1E1 from the show page → card → S1E2 (first picture 3.7s,
+  title "Ted Lasso – S1 E2 – Biscuits"); 4K Movies list 3,000 → 6,000 → 9,000 of 14,936 with the cursor
+  moving on; 4K Series to the last of 4,169, open a show, Back to the same card; after all of it no
+  `vlc-reaper` thread and no video surface left, same pid throughout, no ANR / crash record for our package.
+  (The `F/DEBUG` tombstones on that stick are Amazon's `alexamediaplayer.runtime.ftv:smbs`, 7 that day.)
+  **NOT verified:** a stop on a stream that has stopped answering (the ANR's own condition: cannot be made
+  on demand; proof = the Crashlytics issue going quiet on 5.3.2 and `SLOW_STOP` lines in exports);
+  `SOURCE_SILENT` firing and recovering on the final build (the rule ran on .82's 08:27 test build all day);
+  the Pick Up row path of the title fix; watch-progress marks on a later page; Ooustick; any mt8695 stick
+  (Classic there); phone. Observed, not changed: ~310MB of graphics memory (poster images) on the long
+  grids, flat between 6,000 and 9,000 cards. **Before a release, prove which build the stick runs**
+  (`lastUpdateTime` vs source mtimes; pull `base.apk` and search the dex for a string each change added):
+  test builds keep the released version label, and .82's "no errors" build predated (1) and (3).
 
 - **v5.3.1 (versionCode 121, 2026-11-28) — the VLC player names itself on stream requests.** The CRM Live
   page (`ooustream-crm` `live/page.tsx` `fmtPlayer`) reads each connection's User-Agent as "OOUStream <version> ·

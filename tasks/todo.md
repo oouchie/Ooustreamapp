@@ -1,3 +1,58 @@
+# 2026-11-30 — v5.3.2 (versionCode 122): release prep, HELD for a device test
+
+Owner: "lets release update, i havent had any errors" (17:40). Checked before shipping:
+- Working tree = VLC stop/release off the main thread (`VlcEngine` retire, the 5.3.1 Crashlytics ANR),
+  `SOURCE_SILENT` reconnect (files only, off for live), no STATS lines while stopped in the background,
+  Movies/Series grid paging (`GridPager`, replaces the 3,000 cap), series show-name fix
+  (`SeriesDetailFragment`), playtest `t=` start second.
+- **.82 does NOT run that tree.** `lastUpdateTime=2026-11-30 08:27:34`; `VlcEngine.kt` was saved 08:28:14, the
+  paging files 08:56, the APK in `app/build/outputs` was built 09:07. Pulled `base.apk` from .82 and searched
+  the dex: `vlc-reaper-` 0, `SLOW_STOP` 0, `Keep scrolling for more` 0, `Showing the first` 2,
+  `SOURCE_SILENT` 1. So the stick has the watchdog change + title fix, not the retire change, not paging.
+- .82 at 17:42: FOX-type live channel on VLC for 57 min, `rebuffers=0 retries=0`, no `SOURCE_*` lines in the
+  logcat buffer. Not touched (someone is watching). .84 / .93 / .129 / .222 / .245 did not answer.
+- JVM tests 51/51 (`GridPagerTest` 5, `VlcWatchdogTest` 19, `PlayerEnginePrefsTest` 8, `StreamErrorProbeTest` 5,
+  `BufferConfigsTest` 5, `SearchRankerTest` 7, `LanguageMatchTest` 1, `MimeForCodecTest` 1).
+
+## Plan
+- [x] Bump `app/build.gradle.kts` to 5.3.2 / 122, `assembleRelease`.
+- [x] Owner (17:5x): "go ahead and take .82, test it".
+- [x] Device pass on .82 with the 5.3.2 release build (installed 17:47:02).
+- [x] `update.json` (customer changelog, 3 URLs), CLAUDE.md entry.
+- [ ] Commit, push, GitHub release with both APKs, check the raw `update.json` and the asset URLs.
+
+## Review — device pass on .82 (AFTKRT mt8696, release build 5.3.2 / 122)
+| Check | Result |
+|---|---|
+| Live from the Live TV screen (ESPN 2) | first picture 1.5s |
+| 6 spaced channel changes + a 5-press burst + 2 back up (two radio channels in the run) | first picture 1.3-2.6s each, no `SLOW_STOP`, no retry, same pid |
+| Back from live | `STOPPED_IN_BACKGROUND stopMs=2`, `RELEASED stopMs=0` |
+| Home mid-play, then back to the app | main thread 128ms; re-opened, first picture 1.8s |
+| Movie (Inconceivable, 21.5 Mbps, from 10:00), 5 min + one 120s seek | 0 `SOURCE_*` / retry lines; Back: 39ms |
+| Episode hand-off (Ted Lasso S1E1 from the show page, skipped to the last 90s) | `NEXT_EPISODE s1e2`, first picture 3.7s, name "Ted Lasso – S1 E2 – Biscuits" |
+| Movies → All Movies → 4K Movies (14,936) | note 3,000 → 6,000 → 9,000 as the cursor passed each mark; 40 presses back up fine |
+| Series → All Series → 4K Series (4,169) | to the last card; note gone at the end; open a show, Back = same card |
+| After all of it | no `vlc-reaper` thread, no SurfaceView layer, 112 threads, Java heap 59-75MB, no ANR / crash record for us |
+| Live soak, ESPN 2, 18:09:09-18:16:16 (7 min; someone then took the remote) | 0 `SOURCE_*` / retry / `LIVE_STREAM_ENDED`; 1 short rebuffer + 57 late frames while Fire OS's low-memory killer was closing background Amazon apps |
+| FOX 5 WAGA (the channel the 8s rule broke that morning), opened by the viewer 18:16:24 | playing, 0 reconnects in the first 3.5 min read |
+
+Not a defect: the playtest link `find/series` opens an episode with no show id, so it ends on Series
+Complete (same in 5.3.0). The hand-off must be tested from the show page.
+Seen, not ours: `com.amazon.alexamediaplayer.runtime.ftv:smbs` SIGBUS tombstones (7 on 2026-11-30).
+Seen, not changed: Graphics ~310MB on the long poster grids (TOTAL PSS 500-577MB), flat from 6,000 to 9,000.
+Memory, measured during the soak (not changed in this release): TOTAL PSS 480-650MB, Graphics 316MB with
+fullscreen video playing. `dumpsys gfxinfo`: 185.5MB GPU memory, 169.5MB of it purgeable (Skia scratch
+textures 121.5MB / 516 entries) = left from drawing the poster grids, not from the player. Flat 308 → 312MB
+between 3,280 and 9,000 cards, so the 3,000 cap reached the same ceiling (inferred; 5.3.1 not measured).
+Two `NDK MediaCodec_` looper threads stay after ~25 decoder opens (3 with one player open): not per-open,
+cause unknown, 5.3.1 not compared.
+**Follow-up for 5.3.3 (needs its own device test):** drop the image caches (Coil memory cache + hwui
+`trimMemory`) when the fullscreen player opens; Fire OS was killing background apps for memory while we
+held 170MB of purgeable poster textures.
+Not verified: a stop on a stream that stopped answering; `SOURCE_SILENT` firing on this build; Pick Up row
+title path; watch-progress marks on page 2; Ooustick; mt8695; phone.
+
+
 # 2026-11-23 — VLC (libVLC) as the default fullscreen player; current player kept as "Classic"
 
 Branch `feat/vlc-engine`. Approved plan: `~/.claude/plans/swift-mapping-dongarra-of-0b9cdb4c-a33f-4905-a6b9-1c28e8390dcf.md`.
