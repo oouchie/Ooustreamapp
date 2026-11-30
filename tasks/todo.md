@@ -1,4 +1,4 @@
-# 2026-11-30 — v5.3.2 (versionCode 122): release prep, HELD for a device test
+# 2026-11-30 — v5.3.2 (versionCode 122): RELEASED after a device test on .82
 
 Owner: "lets release update, i havent had any errors" (17:40). Checked before shipping:
 - Working tree = VLC stop/release off the main thread (`VlcEngine` retire, the 5.3.1 Crashlytics ANR),
@@ -19,7 +19,9 @@ Owner: "lets release update, i havent had any errors" (17:40). Checked before sh
 - [x] Owner (17:5x): "go ahead and take .82, test it".
 - [x] Device pass on .82 with the 5.3.2 release build (installed 17:47:02).
 - [x] `update.json` (customer changelog, 3 URLs), CLAUDE.md entry.
-- [ ] Commit, push, GitHub release with both APKs, check the raw `update.json` and the asset URLs.
+- [x] Commit `99fdc75`, tag pushed first, GitHub release v5.3.2 with both APKs, then `main` pushed (so the
+      manifest never pointed at missing files). Checked: both asset URLs answer with the right sizes
+      (73,860,663 / 57,713,851 bytes) and raw `update.json` reads 5.3.2 / 122.
 
 ## Review — device pass on .82 (AFTKRT mt8696, release build 5.3.2 / 122)
 | Check | Result |
