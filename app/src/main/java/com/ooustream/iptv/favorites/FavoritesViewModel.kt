@@ -35,7 +35,9 @@ class FavoritesViewModel @Inject constructor(
     private val contentRepository: ContentRepository,
     private val contentCacheRepository: ContentCacheRepository,
     private val epgCacheRepository: EpgCacheRepository,
-    private val watchProgressDao: WatchProgressDao
+    private val watchProgressDao: WatchProgressDao,
+    private val contentFilterManager: com.ooustream.iptv.parental.ContentFilterManager,
+    private val favoriteRemapper: com.ooustream.iptv.data.repository.FavoriteRemapper
 ) : BaseViewModel() {
 
     private val _activeFilter = MutableStateFlow(ChannelCategoryMapper.GROUP_ALL)
@@ -103,12 +105,25 @@ class FavoritesViewModel @Inject constructor(
     private var lastRemovedEntity: FavoriteEntity? = null
 
     init {
+        // With parental filtering on, a live favorite saved without a category is hidden: give
+        // such rows their category (the flow below re-emits when they are written).
+        viewModelScope.launch {
+            if (contentFilterManager.isFilteringActive) {
+                listOf("live", "vod", "series").forEach { favoriteRemapper.fillMissingCategories(it) }
+            }
+        }
+
         // Start the enrichment pipeline
         viewModelScope.launch {
             combine(
                 favoriteRepository.getAllFavorites(),
-                epgRefreshTrigger
-            ) { favorites, _ -> favorites }.collect { favorites ->
+                epgRefreshTrigger,
+                // Re-filter when a category is blocked or unblocked while this screen is alive.
+                contentFilterManager.blockedSnapshot
+            ) { favorites, _, _ ->
+                // A favorite whose category is blocked (or unknown) is hidden, like everywhere else.
+                favorites.filter { contentFilterManager.isSavedVisible(it.type, it.categoryId) }
+            }.collect { favorites ->
                 val enriched = enrichFavorites(favorites)
                 _allDisplayItems.value = enriched
             }

@@ -125,11 +125,24 @@ class HomeViewModel @Inject constructor(
 
                 // Recompute scores on Home load (fast — bounded data)
                 channelRecommendationEngine.recomputeScores()
-                val recommendations = channelRecommendationEngine.getRecommendations()
+                val picks = channelRecommendationEngine.getRecommendations()
                     .filterNot { rec ->
                         adult.isAdultItem("live", rec.channelId) ||
                             AdultCategoryDetector.isAdultCategory(rec.categoryName.orEmpty())
                     }
+                // The user's own blocks. A pick knows only its channel id (the watch log is
+                // written with no category: `onChannelStarted(channel, null)`), so the category
+                // comes from the channel list. Filtering by the pick's category NAME hid the whole
+                // row for every customer with parental controls on (seen on .84, 2026-12-06).
+                // Only while filtering is on: nothing else on Home needs the channel list.
+                val recommendations = if (contentFilterManager.isFilteringActive) {
+                    val wanted = picks.mapTo(HashSet()) { it.channelId }
+                    val categoryOf = HashMap<Int, String?>()
+                    for (c in catalogCache.live()) if (c.streamId in wanted) categoryOf[c.streamId] = c.categoryId
+                    contentFilterManager.filterSaved("live", picks) { categoryOf[it.channelId] }
+                } else {
+                    picks
+                }
 
                 // Enrich each recommendation with smart EPG
                 val channels = recommendations.map { rec ->

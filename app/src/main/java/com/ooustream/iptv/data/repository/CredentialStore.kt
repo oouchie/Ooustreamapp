@@ -57,11 +57,23 @@ class CredentialStore(context: Context) {
         val password = prefs.getString(KEY_PASSWORD, null) ?: return null
 
         if (serverUrl.trimEnd('/') != canonicalServerUrl) {
+            // Remember that the host moved BEFORE overwriting it. ProviderMigration decides
+            // whether to clean up by looking at the saved host, and the diagnostic logger calls
+            // load() while the app object is still being built, i.e. before the migration runs:
+            // without this note the move was invisible and the cleanup never happened (v4.2.17).
+            prefs.edit().putString(KEY_REWRITTEN_FROM, serverUrl).apply()
             val migrated = XtreamCredentials(canonicalServerUrl, username, password)
             save(migrated)
             return migrated
         }
         return XtreamCredentials(serverUrl, username, password)
+    }
+
+    /** The host [load] moved a saved login away from, until [clearRewrittenFrom]. */
+    fun rewrittenFromHost(): String? = prefs.getString(KEY_REWRITTEN_FROM, null)
+
+    fun clearRewrittenFrom() {
+        prefs.edit().remove(KEY_REWRITTEN_FROM).apply()
     }
 
     /** The host a saved login was last stored against, without applying the [load] rewrite. */
@@ -73,6 +85,7 @@ class CredentialStore(context: Context) {
 
     companion object {
         private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_REWRITTEN_FROM = "rewritten_from_host"
         private const val KEY_USERNAME = "username"
         private const val KEY_PASSWORD = "password"
     }

@@ -13,7 +13,8 @@ import javax.inject.Singleton
  */
 @Singleton
 class MultiViewAutoFillUseCase @Inject constructor(
-    private val contentRepository: ContentRepository
+    private val contentRepository: ContentRepository,
+    private val contentFilterManager: com.ooustream.iptv.parental.ContentFilterManager
 ) {
 
     /**
@@ -30,7 +31,7 @@ class MultiViewAutoFillUseCase @Inject constructor(
 
             // Try same category first
             val categoryId = seedChannel.categoryId
-            if (categoryId != null) {
+            if (categoryId != null && !contentFilterManager.isBlocked("live", categoryId)) {
                 try {
                     val sameCategory = contentRepository.getLiveStreams(categoryId)
                         .filter { it.streamId != excludeId }
@@ -46,7 +47,10 @@ class MultiViewAutoFillUseCase @Inject constructor(
             if (results.size < needed) {
                 try {
                     val usedIds = results.map { it.streamId }.toSet() + excludeId
-                    val categories = contentRepository.getLiveCategories()
+                    // Only categories the viewer is allowed to see: these tiles start by themselves.
+                    val categories = contentFilterManager.filterCategories(
+                        "live", contentRepository.getLiveCategories()
+                    )
                     for (cat in categories.shuffled()) {
                         if (results.size >= needed) break
                         if (cat.categoryId == categoryId) continue // Already tried

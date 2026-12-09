@@ -141,6 +141,11 @@ class BackupFragment : PhoneGuidedStepFragment() {
                         Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
                     }
                 }
+                launch {
+                    viewModel.signedOut.collect { signedOut ->
+                        if (signedOut) (activity as? com.ooustream.iptv.MainActivity)?.navigateToLogin()
+                    }
+                }
             }
         }
     }

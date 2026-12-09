@@ -52,6 +52,8 @@ class ContentFilterManager @Inject constructor(
 
     val blockedCount: Flow<Int> = blockedCategoryDao.getCount()
 
+    private val firstLoad = kotlinx.coroutines.CompletableDeferred<Unit>()
+
     init {
         scope.launch {
             blockedCategoryDao.getAll().collect { entities ->
@@ -67,12 +69,21 @@ class ContentFilterManager @Inject constructor(
                     .forEach { sectionsBlockingAdult.add(it.section) }
 
                 _blockedSnapshot.value = keys
+                firstLoad.complete(Unit)
             }
         }
     }
 
+    /**
+     * Suspends until the blocks have been read from the database once. Until then the in-memory
+     * set is EMPTY while [isFilteringActive] is already true, so a check made in the first
+     * moments of a cold start (a deep link, the first recommendation read) would let a blocked
+     * title through. Anything that decides "may this play" right at start-up awaits this first.
+     */
+    suspend fun awaitLoaded() = firstLoad.await()
+
     private fun nameKey(section: String, categoryName: String) =
-        "$section|${categoryName.trim().lowercase()}"
+        BlockRules.nameKey(section, categoryName)
 
     // --- Query methods ---
 
@@ -130,6 +141,27 @@ class ContentFilterManager @Inject constructor(
         }
     }
 
+    /**
+     * For SAVED rows: favorites, recommendations, anything not read straight from a category.
+     * Unlike [filterContent], a row whose category is unknown is hidden while filtering is on:
+     * a favorite saved from Search used to carry no category and would otherwise pass every
+     * block.
+     */
+    fun <T> filterSaved(section: String, items: List<T>, getCategoryId: (T) -> String?): List<T> {
+        if (!shouldFilter()) return items
+        return items.filter { BlockRules.keepSaved(true, blockedKeys, section, getCategoryId(it)) }
+    }
+
+    /** One saved row; `section` is the row's own type ("live" / "vod" / "series"). */
+    fun isSavedVisible(section: String, categoryId: String?): Boolean =
+        BlockRules.keepSaved(shouldFilter(), blockedKeys, section, categoryId)
+
+    /** For rows that only carry a category NAME (the offline search index, Live Now scores). */
+    fun <T> filterByCategoryName(section: String, items: List<T>, getCategoryName: (T) -> String?): List<T> {
+        if (!shouldFilter()) return items
+        return items.filter { BlockRules.keepByName(true, blockedNames, section, getCategoryName(it)) }
+    }
+
     private fun shouldFilter(): Boolean {
         return parentalControlManager.isEnabled.value &&
                 !parentalControlManager.isTemporarilyUnlocked()
@@ -166,8 +198,7 @@ class ContentFilterManager @Inject constructor(
         if (!parentalRemapState.isPending(section)) return
         if (!remapInFlight.add(section)) return
         try {
-            val existing = blockedCategoryDao.getListBySection(section)
-            if (existing.isEmpty()) {
+            if (blockedCategoryDao.getListBySection(section).isEmpty()) {
                 parentalRemapState.clear(section)
                 return
             }
@@ -182,45 +213,41 @@ class ContentFilterManager @Inject constructor(
             // wipe every block in the section. Stay armed and try again later.
             if (categories.isEmpty()) return
 
-            val byName = categories.associateBy { it.categoryName.trim().lowercase() }
-            val blockedNamesInSection = existing.map { it.categoryName.trim().lowercase() }.toSet()
-            val hadAdultBlocked = existing.any { AdultCategoryDetector.isAdultCategory(it.categoryName) }
+            // A repair (see ParentalRemapState.armRepair) also keeps every row whose id still
+            // exists, so nothing blocked today can come unblocked. A real provider move follows
+            // names only: there the old ids mean nothing. The rule itself is BlockRules.rebuild.
+            val keepIds = parentalRemapState.keepsIds(section)
+            val cats = categories.map { BlockRules.Cat(it.categoryId, it.categoryName) }
 
-            val rebuilt = LinkedHashMap<String, BlockedCategoryEntity>()
-            existing.forEach { row ->
-                val match = byName[row.categoryName.trim().lowercase()] ?: return@forEach
-                rebuilt[match.categoryId] = BlockedCategoryEntity(
-                    section = section,
-                    categoryId = match.categoryId,
-                    categoryName = match.categoryName,
-                    blockedAt = row.blockedAt
-                )
+            // Read, rebuild and write in ONE transaction: a death between a delete and an insert
+            // would leave no blocks, and a block added during the catalogue fetch above would be
+            // lost if the rows had been read before it.
+            val (existing, rebuilt) = blockedCategoryDao.rebuildSection(section) { rows ->
+                BlockRules.rebuild(
+                    existing = rows.map { BlockRules.Row(it.categoryId, it.categoryName, it.blockedAt) },
+                    categories = cats,
+                    keepIdMatches = keepIds,
+                    isAdultName = AdultCategoryDetector::isAdultCategory
+                ).map {
+                    BlockedCategoryEntity(
+                        section = section,
+                        categoryId = it.categoryId,
+                        categoryName = it.categoryName,
+                        blockedAt = it.blockedAt
+                    )
+                }
             }
-            if (hadAdultBlocked) {
-                categories.filter { AdultCategoryDetector.isAdultCategory(it.categoryName) }
-                    .forEach { category ->
-                        rebuilt.getOrPut(category.categoryId) {
-                            BlockedCategoryEntity(
-                                section = section,
-                                categoryId = category.categoryId,
-                                categoryName = category.categoryName
-                            )
-                        }
-                    }
-            }
-
-            // A name the new catalogue no longer carries is intentionally not preserved: there is
-            // no id to attach it to. Everything still present keeps its original blockedAt.
-            val dropped = blockedNamesInSection.count { it !in byName.keys }
-
-            blockedCategoryDao.deleteBySection(section)
-            if (rebuilt.isNotEmpty()) blockedCategoryDao.insertAll(rebuilt.values.toList())
             parentalRemapState.clear(section)
 
+            val before = existing.map { it.categoryId }.toSet()
+            val after = rebuilt.map { it.categoryId }.toSet()
             diagnosticLogger.logAppEvent(
                 "PARENTAL_REMAP",
-                "section=$section, was=${existing.size}, now=${rebuilt.size}, dropped=$dropped"
+                "section=$section, was=${existing.size}, now=${rebuilt.size}, " +
+                    "added=${(after - before).size}, dropped=${(before - after).size}, keepIds=$keepIds"
             )
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
         } catch (e: Exception) {
             // Leave the section armed so the name-based fallback keeps protecting it and the
             // next category load retries. Never clear on failure.

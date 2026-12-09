@@ -60,7 +60,10 @@ class ProviderMigration @Inject constructor(
     suspend fun runIfNeeded() {
         val canonical = credentialStore.canonicalServerUrl
         val lastSeen = prefs.getString(KEY_LAST_HOST, null)
-        if (lastSeen == canonical) return
+        if (lastSeen == canonical) {
+            repairParentalBlocksOnce()
+            return
+        }
 
         // Two cases that look like a move but are not, and must NOT trigger a cleanup:
         //  - a fresh install (no marker, no saved login) — nothing cached to invalidate;
@@ -68,15 +71,28 @@ class ProviderMigration @Inject constructor(
         //    on the canonical host, i.e. the host never changed. Without this check every such
         //    upgrade would needlessly drop its caches and re-arm the parental re-match.
         // Record where we are and stop.
+        // `rewrittenFrom` is the note CredentialStore.load() leaves when it moves a saved login
+        // to the new host. It has to be consulted: load() runs before this (the diagnostic logger
+        // calls it while the app object is built), so by now the saved host already reads as
+        // canonical even on an install that was on the old one a moment ago.
         val savedLogin = credentialStore.rawSavedServerUrl()
-        if (lastSeen == null && (savedLogin == null || savedLogin.trimEnd('/') == canonical)) {
+        val rewrittenFrom = credentialStore.rewrittenFromHost()
+        if (lastSeen == null && rewrittenFrom == null &&
+            (savedLogin == null || savedLogin.trimEnd('/') == canonical)
+        ) {
             prefs.edit().putString(KEY_LAST_HOST, canonical).apply()
+            repairParentalBlocksOnce()
             return
         }
 
+        // A real move, happening now. The by-name re-match below is the whole job, so the
+        // one-time repair (which keeps ids, right only when the panel has NOT changed under this
+        // launch) must not run first: mark it done.
+        prefs.edit().putBoolean(KEY_BLOCK_REPAIR_DONE, true).apply()
+
         // `lastSeen` is null on an install that upgraded from a build predating this marker.
         // Those are exactly the installs sitting on the retired host, so treat null as "moved".
-        val from = lastSeen ?: savedLogin ?: "unknown"
+        val from = lastSeen ?: rewrittenFrom ?: savedLogin ?: "unknown"
         diagnosticLogger.logAppEvent("PROVIDER_MIGRATION", "from=$from, to=$canonical")
 
         contentCacheDao.deleteAllCategories()
@@ -95,6 +111,7 @@ class ProviderMigration @Inject constructor(
         // Written LAST: if anything above throws, the marker stays stale and the whole cleanup is
         // retried on the next launch rather than being half-applied and forgotten.
         prefs.edit().putString(KEY_LAST_HOST, canonical).apply()
+        credentialStore.clearRewrittenFrom()
         diagnosticLogger.logAppEvent("PROVIDER_MIGRATION", "complete to=$canonical")
 
         remapParentalBlocksNow()
@@ -120,8 +137,31 @@ class ProviderMigration @Inject constructor(
         }
     }
 
+    /**
+     * One-time repair for the 2026-09-21 provider move (flarecoral → bp-v2).
+     *
+     * On every install that was signed in before that move, the cleanup above never ran: the
+     * saved host had already been rewritten by the time it looked (see [runIfNeeded]), so it took
+     * the "host never changed" branch. Parental blocks were therefore never re-matched and may
+     * still point at the old panel's category ids.
+     *
+     * We cannot tell from here which installs those are, so every install with blocks is
+     * re-matched once, in the mode that keeps every id that still exists
+     * ([com.ooustream.iptv.parental.BlockRules.rebuild]): a block is followed by NAME to its
+     * current id, and nothing blocked today is unblocked. An install with no blocks does nothing.
+     * With no network the sections stay armed and the next browse finishes the job.
+     */
+    private suspend fun repairParentalBlocksOnce() {
+        if (prefs.getBoolean(KEY_BLOCK_REPAIR_DONE, false)) return
+        parentalRemapState.armRepair()
+        prefs.edit().putBoolean(KEY_BLOCK_REPAIR_DONE, true).apply()
+        diagnosticLogger.logAppEvent("PARENTAL_REPAIR", "armed (one-time, v5.3.3)")
+        remapParentalBlocksNow()
+    }
+
     private companion object {
         const val PREFS = "ooustream_provider"
         const val KEY_LAST_HOST = "last_provider_host"
+        const val KEY_BLOCK_REPAIR_DONE = "parental_block_repair_v533"
     }
 }

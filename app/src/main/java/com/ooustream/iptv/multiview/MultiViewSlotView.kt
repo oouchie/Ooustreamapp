@@ -43,8 +43,15 @@ class MultiViewSlotView @JvmOverloads constructor(
     private val slotNumberBadge: TextView
     private val emptyIcon: ImageView
     private val emptyText: TextView
-    private val bottomScrim: View
     private val signalLostOverlay: LinearLayout
+    private val signalLostText: TextView
+    private val retryingText: TextView
+    private var signalLost = false
+    /** Title + detail shown instead of "Signal Lost" (a tile held for want of a connection). */
+    private var notice: Pair<String, String>? = null
+    private val emptyCover: View
+    /** A channel is in this tile. Health dot and overlays are for tiles that have one. */
+    private var hasChannel = false
     private val healthDot: View
     private val recoveryFadeMask: View
     private val recoverySpinner: ProgressBar
@@ -80,16 +87,24 @@ class MultiViewSlotView @JvmOverloads constructor(
         }
         addView(playerView)
 
-        // Bottom gradient scrim for text readability
-        bottomScrim = View(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, 0).also {
-                it.gravity = Gravity.BOTTOM
-                it.height = (resources.displayMetrics.heightPixels * 0.3f).toInt()
+        // Covers the video surface while the tile has no channel. A SurfaceView keeps showing
+        // its last frame after the player is released (it must not be hidden: MultiView rule,
+        // SurfaceView never GONE), so a removed channel's picture stayed in the tile (owner,
+        // .107, 2026-12-08). An opaque view over it is what the recovery mask already does.
+        emptyCover = View(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).also {
+                val inset = dp(2) // keep the slot background's border visible
+                it.setMargins(inset, inset, inset, inset)
             }
-            setBackgroundResource(R.drawable.bg_multiview_scrim_bottom)
-            visibility = GONE
+            setBackgroundColor(0xFF0D0D12.toInt())
         }
-        addView(bottomScrim)
+        addView(emptyCover)
+
+        // NO gradient over the picture. Until 2026-12-08 every tile had a bottom-up dark gradient
+        // (95% black at the bottom edge) whose height was 30% of the SCREEN, not of the tile: on a
+        // 1+3 side tile (a third of the screen tall) it covered about 90% of the picture. Nothing
+        // is drawn under it that needs it: the badges carry their own backgrounds. Owner,
+        // 2026-12-08: "remove the black film over the channels", "see all channels clearly".
 
         // Channel badge (top-left)
         channelBadge = LinearLayout(context).apply {
@@ -202,14 +217,14 @@ class MultiViewSlotView @JvmOverloads constructor(
             gravity = Gravity.CENTER
         }
         signalLostOverlay.addView(signalLostIcon)
-        val signalLostText = TextView(context).apply {
+        signalLostText = TextView(context).apply {
             text = "Signal Lost"
             textSize = 12f
             setTextColor(0xCCFF5252.toInt())
             gravity = Gravity.CENTER
         }
         signalLostOverlay.addView(signalLostText)
-        val retryingText = TextView(context).apply {
+        retryingText = TextView(context).apply {
             text = "Retrying..."
             textSize = 9f
             setTextColor(0x66FFFFFF)
@@ -217,7 +232,11 @@ class MultiViewSlotView @JvmOverloads constructor(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).also { it.topMargin = dp(8) }
+            ).also {
+                it.topMargin = dp(8)
+                it.marginStart = dp(16)
+                it.marginEnd = dp(16)
+            }
         }
         signalLostOverlay.addView(retryingText)
         addView(signalLostOverlay)
@@ -275,7 +294,10 @@ class MultiViewSlotView @JvmOverloads constructor(
     fun setChannel(channel: LiveStream) {
         channelNameText.text = channel.name
         channelBadge.visibility = VISIBLE
-        bottomScrim.visibility = VISIBLE
+        hasChannel = true
+        emptyCover.visibility = GONE
+        notice = null
+        renderSignalOverlay()
         emptyIcon.visibility = GONE
         emptyText.visibility = GONE
 
@@ -324,7 +346,12 @@ class MultiViewSlotView @JvmOverloads constructor(
 
     fun clearChannel() {
         channelBadge.visibility = GONE
-        bottomScrim.visibility = GONE
+        hasChannel = false
+        emptyCover.visibility = VISIBLE
+        healthDot.visibility = GONE
+        signalLost = false
+        notice = null
+        renderSignalOverlay()
         emptyIcon.visibility = VISIBLE
         emptyText.visibility = VISIBLE
         stopLivePulse()
@@ -413,14 +440,35 @@ class MultiViewSlotView @JvmOverloads constructor(
      * Show/hide signal lost overlay when stream fails all retries.
      */
     fun setSignalLost(lost: Boolean) {
-        signalLostOverlay.visibility = if (lost) VISIBLE else GONE
+        signalLost = lost
+        renderSignalOverlay()
+    }
+
+    /**
+     * A reason to show on the tile in place of "Signal Lost / Retrying...", or null to clear it.
+     * Used when the tile is being held because the account has no free connection.
+     */
+    fun setNotice(title: String?, detail: String? = null) {
+        notice = if (title == null) null else title to (detail ?: "")
+        renderSignalOverlay()
+    }
+
+    private fun renderSignalOverlay() {
+        val n = notice
+        signalLostText.text = n?.first ?: "Signal Lost"
+        retryingText.text = n?.second ?: "Retrying..."
+        retryingText.textSize = if (n != null) 10f else 9f
+        retryingText.setTextColor(if (n != null) 0xB3FFFFFF.toInt() else 0x66FFFFFF)
+        signalLostOverlay.visibility = if (hasChannel && (signalLost || n != null)) VISIBLE else GONE
     }
 
     /**
      * Update health indicator dot color based on stream health.
      */
     fun setHealthIndicator(health: PlaybackHealth) {
-        healthDot.visibility = VISIBLE
+        // The health flow covers all four tiles and is re-sent on every change: an empty tile
+        // must not get its dot (or a stale "Signal Lost") back from another tile's update.
+        healthDot.visibility = if (hasChannel) VISIBLE else GONE
         when (health) {
             PlaybackHealth.SMOOTH -> healthDot.setBackgroundColor(0xFF4CAF50.toInt())          // Green
             PlaybackHealth.SLIGHT_STUTTER -> healthDot.setBackgroundColor(0xFFFFEB3B.toInt())  // Yellow

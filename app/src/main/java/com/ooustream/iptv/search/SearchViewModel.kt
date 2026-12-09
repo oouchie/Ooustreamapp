@@ -110,7 +110,14 @@ class SearchViewModel @Inject constructor(
                 // Offline fallback: use FTS local search (no images, but functional)
                 try {
                     if (searchIndexRepository.isIndexBuilt()) {
+                        // The index stores each title's category NAME, not its id. Blocked
+                        // categories are dropped by name, and a row with no category is hidden
+                        // while filtering is on: this path used to skip the parental filter.
                         val ftsResults = searchIndexRepository.search(query)
+                            .groupBy { it.type }
+                            .flatMap { (type, rows) ->
+                                contentFilterManager.filterByCategoryName(type, rows) { it.categoryName }
+                            }
                         if (ftsResults.isNotEmpty()) {
                             _searchResults.value = mapFtsToSearchResults(ftsResults)
                             searchHistoryDao.insert(SearchHistoryEntity(query = query.trim()))
@@ -212,6 +219,16 @@ class SearchViewModel @Inject constructor(
                 favoriteRepository.removeFavorite(id)
                 _toastEvent.emit("Removed from Favorites")
             } else {
+                // The category goes with the favorite: a saved row with no category cannot be
+                // matched against a parental block (it was saved as null before v5.3.3).
+                val results = _searchResults.value
+                val categoryId = when (item.type) {
+                    "vod" -> (results?.vod?.firstOrNull { it.streamId == item.id }
+                        ?: _trendingContent.value.firstOrNull { it.streamId == item.id })?.categoryId
+                    "series" -> results?.series?.firstOrNull { it.seriesId == item.id }?.categoryId
+                    "live" -> results?.live?.firstOrNull { it.streamId == item.id }?.categoryId
+                    else -> null
+                }
                 favoriteRepository.addFavorite(
                     FavoriteEntity(
                         id = id,
@@ -219,7 +236,7 @@ class SearchViewModel @Inject constructor(
                         type = item.type,
                         name = item.title,
                         icon = item.imageUrl,
-                        categoryId = null,
+                        categoryId = categoryId,
                         extra = item.extension
                     )
                 )

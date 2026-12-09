@@ -34,7 +34,8 @@ class VodViewModel @Inject constructor(
     private val watchProgressRepository: WatchProgressRepository,
     private val contentFilterManager: ContentFilterManager,
     private val catalogCache: CatalogCache,
-    private val adultContentGuard: AdultContentGuard
+    private val adultContentGuard: AdultContentGuard,
+    private val favoriteRemapper: com.ooustream.iptv.data.repository.FavoriteRemapper
 ) : BaseViewModel() {
 
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
@@ -82,12 +83,17 @@ class VodViewModel @Inject constructor(
                     _categories.value = contentFilterManager.filterCategories("vod", categories)
                     buildBrowseIndex()
                     if (_selectedCategoryId.value == FAVORITES_ID) {
-                        val favCount = favoriteRepository.getFavoritesListByType("vod").size
+                        // The FILTERED list: the raw first category may be a blocked one, which
+                        // opened Movies on an empty screen with nothing highlighted.
+                        if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("vod")
+                        val favCount = contentFilterManager.filterSaved(
+                            "vod", favoriteRepository.getFavoritesListByType("vod")
+                        ) { it.categoryId }.size
                         if (favCount == 0) {
-                            categories.firstOrNull()?.let { selectCategory(it.categoryId) }
+                            _categories.value.firstOrNull()?.let { selectCategory(it.categoryId) }
                         }
                     } else if (_selectedCategoryId.value == null) {
-                        categories.firstOrNull()?.let { selectCategory(it.categoryId) }
+                        _categories.value.firstOrNull()?.let { selectCategory(it.categoryId) }
                     }
                     _isLoading.value = false
                 }
@@ -139,7 +145,10 @@ class VodViewModel @Inject constructor(
             try {
                 when {
                     categoryId == FAVORITES_ID -> {
-                        val favs = favoriteRepository.getFavoritesListByType("vod")
+                        if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("vod")
+                        val favs = contentFilterManager.filterSaved(
+                            "vod", favoriteRepository.getFavoritesListByType("vod")
+                        ) { it.categoryId }
                         _movies.value = favs.map { fav ->
                             VodStream(
                                 num = null,

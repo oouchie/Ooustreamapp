@@ -27,12 +27,17 @@ import com.ooustream.iptv.KeyEventHandler
 import com.ooustream.iptv.R
 import com.ooustream.iptv.common.AudioLogger
 import com.ooustream.iptv.common.DeviceUtils
+import com.ooustream.iptv.common.StreamDiagnosticLogger
 import com.ooustream.iptv.data.model.LiveStream
+import com.ooustream.iptv.data.repository.AuthRepository
 import com.ooustream.iptv.data.repository.ContentRepository
 import com.ooustream.iptv.epg.SmartEpgFiller
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import javax.inject.Inject
 
@@ -43,6 +48,8 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
     @Inject lateinit var contentRepository: ContentRepository
     @Inject lateinit var autoFillUseCase: MultiViewAutoFillUseCase
     @Inject lateinit var smartEpgFiller: SmartEpgFiller
+    @Inject lateinit var streamDiagnosticLogger: StreamDiagnosticLogger
+    @Inject lateinit var authRepository: AuthRepository
 
     private val viewModel: MultiViewViewModel by viewModels()
 
@@ -51,6 +58,10 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
     private var slotViews: Array<MultiViewSlotView?> = arrayOfNulls(4)
     /** Per-slot recovery-mask safety timeouts, held so a real first frame can cancel them. */
     private val maskTimeouts = arrayOfNulls<Runnable>(4)
+    /** Decides whether a tile whose stream went away may open a new connection. */
+    private val restartGate = RestartGate()
+    /** Tiles held because closed streams kept coming: only picking a channel again lifts these. */
+    private val heldUntilRepick = BooleanArray(4)
     private var controlsTimer: CountDownTimer? = null
     private var emergencyQualityActive = false
     private var emergencyQualityActivatedAt = 0L
@@ -273,6 +284,15 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
                     sv.hideRecoveryMask()
                 }
             }
+            onSourceGone = { slotIndex, reason ->
+                // In the diagnostic log (release builds too), so an export can tell "the
+                // provider closed this tile's stream" from "the tile froze".
+                streamDiagnosticLogger.logAppEvent(
+                    "MV_SOURCE_GONE",
+                    "slot=$slotIndex reason=$reason channel=${viewModel.slots.value[slotIndex].channel?.name}"
+                )
+            }
+            restartGate = { slotIndex, reason, recheck -> mayRestart(slotIndex, reason, recheck) }
             onNoVideoTrack = { slotIndex ->
                 // Radio channel: no first frame will ever come to clear the mask, so clear it
                 // now and keep the logo up as the slot's picture.
@@ -285,9 +305,66 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
         }
     }
 
-    private fun handleRecoveryAction(slotIndex: Int, action: RecoveryAction) {
-        if (viewModel.slots.value[slotIndex].channel == null) return
+    /**
+     * A tile's stream went away. May it open a new connection? See [RestartGate] for why this is
+     * asked at all. The account's own count (`active_cons` / `max_connections`) comes from the
+     * player API, which is an ordinary request and not a stream.
+     */
+    private suspend fun mayRestart(slotIndex: Int, reason: String, recheck: Boolean): Boolean {
+        if (recheck && heldUntilRepick[slotIndex]) return false
+        val info = withTimeoutOrNull(5_000) {
+            withContext(Dispatchers.IO) { authRepository.getAccountInfo().getOrNull()?.userInfo }
+        }
+        val active = info?.activeCons?.trim()?.toIntOrNull()
+        val max = info?.maxConnections?.trim()?.toIntOrNull()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val decision = if (recheck) restartGate.recheckFull(now, active, max)
+            else restartGate.onSourceGone(now, active, max)
+
+        val detail = "slot=$slotIndex reason=$reason recheck=$recheck decision=$decision " +
+            "active=$active max=$max channel=${viewModel.slots.value.getOrNull(slotIndex)?.channel?.name}"
+        // Log.w so it is visible in a release build's logcat, like OOUSTREAM_PLAN.
+        android.util.Log.w("OOUSTREAM_MV", "restart gate: $detail")
+        if (!recheck || decision == RestartGate.Decision.RESTART) {
+            streamDiagnosticLogger.logAppEvent("MV_RESTART_GATE", detail)
+        }
+
         val slotView = slotViews[slotIndex]
+        return when (decision) {
+            RestartGate.Decision.RESTART -> {
+                slotView?.setNotice(null)
+                true
+            }
+            RestartGate.Decision.HOLD_FULL -> {
+                slotView?.setNotice(
+                    "No free connection",
+                    if (max != null) "All $max of your account's streams are in use. Stop one on another " +
+                        "device and this screen comes back by itself."
+                    else "Your account's streams are all in use. Stop one on another device and this " +
+                        "screen comes back by itself."
+                )
+                false
+            }
+            RestartGate.Decision.HOLD_SUSPECTED -> {
+                heldUntilRepick[slotIndex] = true
+                slotView?.setNotice(
+                    "Stream stopped",
+                    "The provider keeps closing streams. Your account may be at its connection limit. " +
+                        "Pick the channel again to retry."
+                )
+                false
+            }
+        }
+    }
+
+    private fun handleRecoveryAction(slotIndex: Int, action: RecoveryAction) {
+        val channel = viewModel.slots.value[slotIndex].channel ?: return
+        val slotView = slotViews[slotIndex]
+        if (action != RecoveryAction.SOFT_RESET) {
+            streamDiagnosticLogger.logAppEvent(
+                "MV_RECOVERY", "slot=$slotIndex action=$action channel=${channel.name}"
+            )
+        }
 
         when (action) {
             RecoveryAction.SOFT_RESET -> {
@@ -298,9 +375,10 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
                 // Show brief fade mask to hide visual glitch
                 slotView?.showRecoveryMask(withSpinner = false) {
                     playerManager?.hardReset(slotIndex, slotView.getPlayerView())
-                    // Re-register monitoring after hard reset
+                    // Same player: clear what was measured, KEEP the recovery ladder and its
+                    // cooldown (startMonitoring here zeroed both after every reset: bugs.md B3).
                     playerManager?.getPlayer(slotIndex)?.let {
-                        stallDetector?.startMonitoring(slotIndex, it)
+                        stallDetector?.rebindAfterRecovery(slotIndex, it)
                     }
                     // Safety timeout: dismiss mask after 3s even if no first frame.
                     // Held so onFirstFrameAfterRecovery can cancel it.
@@ -314,9 +392,9 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
                 // Full dark + gold spinner during complete rebuild
                 slotView?.showRecoveryMask(withSpinner = true) {
                     playerManager?.nuclearReset(slotIndex, slotView.getPlayerView())
-                    // Re-register monitoring with the new player
+                    // New player: move the listeners to it, keep the recovery ladder.
                     playerManager?.getPlayer(slotIndex)?.let {
-                        stallDetector?.startMonitoring(slotIndex, it)
+                        stallDetector?.rebindAfterRecovery(slotIndex, it)
                     }
                     // Safety timeout: dismiss mask after 5s. Held so it can be cancelled.
                     maskTimeouts[slotIndex]?.let { slotView.removeCallbacks(it) }
@@ -842,6 +920,7 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
     // ── Channel Management ──────────────────────────────────────────
 
     fun setSlotChannel(slotIndex: Int, channel: LiveStream, streamUrl: String) {
+        heldUntilRepick[slotIndex] = false
         viewModel.setChannel(slotIndex, channel)
         playerManager?.createPlayer(slotIndex, streamUrl, slotViews[slotIndex]?.getPlayerView())
         slotViews[slotIndex]?.setChannel(channel)
@@ -914,6 +993,9 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
 
         // Swap ViewModel state (channel assignments + audio follows content)
         viewModel.executeSwap(sourceSlot, targetSlot)
+        val heldTmp = heldUntilRepick[sourceSlot]
+        heldUntilRepick[sourceSlot] = heldUntilRepick[targetSlot]
+        heldUntilRepick[targetSlot] = heldTmp
 
         // Update slot view visuals
         val slots = viewModel.slots.value
@@ -1074,6 +1156,10 @@ class MultiViewFragment : Fragment(), KeyEventHandler {
     }
 
     private fun removeSlotChannel(slotIndex: Int) {
+        heldUntilRepick[slotIndex] = false
+        // A mask timeout from an earlier recovery must not fire on the emptied tile.
+        maskTimeouts[slotIndex]?.let { slotViews[slotIndex]?.removeCallbacks(it) }
+        maskTimeouts[slotIndex] = null
         stallDetector?.stopMonitoring(slotIndex)
         playerManager?.releaseSlot(slotIndex)
         viewModel.clearSlot(slotIndex)

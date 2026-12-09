@@ -83,7 +83,10 @@ class BackupViewModel @Inject constructor(
                 backupService.clearAllData()
             }.onSuccess {
                 _backupState.value = BackupState.Idle
-                _toastEvent.emit("All data cleared")
+                _toastEvent.emit("All data cleared. Please sign in again.")
+                // "Clear All Data" removes the saved login too, so the app has to go to the
+                // sign-in screen. It used to stay where it was and crash on the next play.
+                _signedOut.value = true
             }.onFailure { error ->
                 _backupState.value = BackupState.Error(error.message ?: "Clear failed")
                 _error.emit(error.message ?: "Failed to clear data")
@@ -96,6 +99,13 @@ class BackupViewModel @Inject constructor(
     fun resetState() {
         _backupState.value = BackupState.Idle
     }
+
+    /**
+     * A state, not a one-shot event: the confirm step covers this screen while the data is
+     * cleared, so a one-shot could fire while nobody is collecting and be lost.
+     */
+    private val _signedOut = MutableStateFlow(false)
+    val signedOut: StateFlow<Boolean> = _signedOut.asStateFlow()
 }
 
 sealed class BackupState {

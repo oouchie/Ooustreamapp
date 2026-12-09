@@ -30,7 +30,8 @@ class LiveTvViewModel @Inject constructor(
     private val epgCacheRepository: EpgCacheRepository,
     private val contentCacheRepository: ContentCacheRepository,
     private val contentFilterManager: ContentFilterManager,
-    private val recentChannelsRepository: RecentChannelsRepository
+    private val recentChannelsRepository: RecentChannelsRepository,
+    private val favoriteRemapper: com.ooustream.iptv.data.repository.FavoriteRemapper
 ) : BaseViewModel() {
 
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
@@ -137,7 +138,11 @@ class LiveTvViewModel @Inject constructor(
             try {
                 when (categoryId) {
                     FAVORITES_ID -> {
-                        val favs = favoriteRepository.getFavoritesListByType("live")
+                        // Saved rows: a favorite whose category is blocked (or unknown) is hidden.
+                        if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("live")
+                        val favs = contentFilterManager.filterSaved(
+                            "live", favoriteRepository.getFavoritesListByType("live")
+                        ) { it.categoryId }
                         _channels.value = favs.map { fav ->
                             LiveStream(
                                 num = null,

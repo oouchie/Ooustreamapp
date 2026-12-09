@@ -68,8 +68,9 @@ class CatalogCache @Inject constructor(
         cachedVod()?.let { return it }
         return vodMutex.withLock {
             cachedVod()?.let { return@withLock it }
+            val vodCategories = contentRepository.getVodCategories()
             val adultCategories = AdultCategoryDetector
-                .findAdultCategories(contentRepository.getVodCategories())
+                .findAdultCategories(vodCategories)
                 .map { it.categoryId }
                 .toSet()
             val kept = ArrayList<VodStream>(40_000)
@@ -83,6 +84,13 @@ class CatalogCache @Inject constructor(
                 } else {
                     kept.add(slimmer.slim(movie))
                 }
+            }
+            // Movies but no categories is a failed category load, not "there are no adult
+            // categories": caching it would put every adult title in the shared list. Fail, cache
+            // nothing, and let the next call try again. (No movies and no categories is just an
+            // account without movies, and is fine.)
+            check(vodCategories.isNotEmpty() || kept.isEmpty()) {
+                "movie category list came back empty for a non-empty movie list"
             }
             kept.trimToSize()
             val ids = adultIds.copyOf(adultCount).also { it.sort() }

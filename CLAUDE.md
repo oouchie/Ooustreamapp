@@ -16,7 +16,7 @@ Native Kotlin/Leanback IPTV app for Android TV (Fire TV Stick primary target).
 - **Tech**: Kotlin 2.2 (KSP2, Hilt 2.57, Room 2.7), Compose for TV (Home, Movies, Series, Live TV screens since v5.2.0), Leanback, Media3 1.10.0 ExoPlayer, local FFmpeg video+audio extension (built from PR #1591), Hilt, Room, Retrofit, Coil
 - **Min SDK**: 23 | **Target SDK**: 36 | **compileSdk**: 36 | **AGP**: 8.7.3
 - **Theme**: Dark TV (#0A0A0A bg), gold focus (#FFC107), corner brackets
-- **Current Version**: 5.3.2 (versionCode 122)
+- **Current Version**: 5.3.3 (versionCode 123)
 
 > ⚠️ **`update.json` is now a SUPPORT contract, not just the OTA manifest.** The
 > customer portal's AI support assistant fetches it live
@@ -29,6 +29,66 @@ Native Kotlin/Leanback IPTV app for Android TV (Fire TV Stick primary target).
 >   to a bundled snapshot, so a break is silent — the assistant just goes stale.
 > - Bumping `version_name`/`version_code` here is all that is needed; **no portal
 >   deploy** is required for the assistant to learn about a release.
+
+## MultiView: when a tile may restart (v5.3.3, 2026-12-08)
+Three rules, from .107 (onn 4K Pro) and .84 (AFTKRT) on 2026-12-08. Details in the v5.3.3 history entry.
+- **A tile restarts only when its picture has stopped or its stream is gone.** `multiview/SlotLiveness.kt` (pure,
+  `SlotLivenessTest`): ENDED, IDLE (after an error) and BUFFERING with a static buffer for 15s = source gone.
+  Dropped frames (SLIGHT_STUTTER / CHOPPING) colour the dot and restart NOTHING: a reconnect cannot give a
+  decoder more speed (four 60 fps tiles on .107 = 9-19 fps each and 42 pointless hard resets in 4 minutes).
+- **A gone tile asks before it opens a connection.** `multiview/RestartGate.kt` (pure, `RestartGateTest`) via
+  `MultiViewFragment.mayRestart`: it reads `active_cons` / `max_connections` from the player API. Full = the
+  tile is HELD with "No free connection" and asks again every 20s; not full = restart, at most 3 restarts a
+  minute across all tiles, then "Stream stopped" until the channel is picked again. Every path that opens a
+  connection for a tile with no stream goes through it: the poll loop, a player error (which now only logs and
+  leaves the IDLE player to the poll loop), and the 30s signal-lost retry. Without it the provider answers a
+  5th stream by closing another one and the tiles take turns.
+- **After a recovery call `stallDetector.rebindAfterRecovery()`, never `startMonitoring()`** (that zeroed the
+  ladder and the cooldown: bugs.md B3). A tile leaves FROZEN / DEAD only once its frame counter has moved.
+- Nothing is drawn over a tile's picture but the small badges (the bottom gradient was removed), and an empty
+  tile is covered by an opaque view: a SurfaceView keeps its last frame after the player is released.
+- **Release-build logcat:** `adb logcat -s OOUSTREAM_MV` shows source-gone, gate decisions (with the account's
+  counts), recoveries and frozen / chopping changes. Diagnostic-log events: `MV_SOURCE_GONE`, `MV_RESTART_GATE`,
+  `MV_RECOVERY`. A 1.5s OK hold for the tile menu can be sent with a monkey script (`DispatchKey` down,
+  `UserWait(1900)`, `DispatchKey` up); `input keyevent --longpress` is too short.
+- Tests: `./gradlew :app:testDebugUnitTest --tests '*SlotLivenessTest' --tests '*RestartGateTest'`.
+
+## Parental filtering: one rule set for every list (released in v5.3.3, 2026-12-08; a block actually hiding content has NOT been seen on a device)
+From the 2026-12-06 bug sweep (`tasks/bugs.md`): "blocked content is invisible everywhere" was untrue in nine
+places (MultiView picker, every favorites list, Home's For You / Because You Watched / Live Now, Watch Next,
+the offline search fallback, deep links). Rules for any new list, row or entry point:
+- **Catalogue items** (they carry `categoryId`): `ContentFilterManager.filterCategories` / `filterContent`.
+- **Saved rows** (favorites, recommendation picks, anything stored earlier): `filterSaved` / `isSavedVisible`.
+  A row with NO category is hidden while filtering is on (fail closed), so anything that saves a row must
+  save its `categoryId` (Search saved `null` until this change; `FavoriteRemapper` fills old rows in).
+- **Rows that only know a category NAME** (the FTS search index): `filterByCategoryName`. Check the name is
+  really stored before using it: `RecommendedChannel.categoryName` is ALWAYS null (the watch log is written with
+  `onChannelStarted(channel, null)`), and filtering Live Now by it hid the whole row for every parental-ON
+  customer on the first test build (.84, 2026-12-06). Live Now looks the category up from the channel list.
+- **Fail closed can empty a row for everyone with controls on.** After any new filter, A/B the screen against
+  the shipped build on a stick that has parental controls ON.
+- The rules themselves are pure and unit-tested: `parental/BlockRules.kt` + `BlockRulesTest` (run with
+  `./gradlew :app:testDebugUnitTest --tests '*BlockRulesTest'`). Change the rule there, not in a screen.
+- A favorite is NOT exempt from a block (owner's decision 2026-12-06).
+- `RecommendationEngine` re-checks its 30-minute cached lists on every read (`allowed()`), and returns nothing
+  when `AdultContentGuard.ensure()` is null. Every `RecommendedItem` must carry `categoryId`.
+- Deep links play only what the screens would show (`MainActivity.vodLinkAllowed`, filtered zap list).
+- Parental Settings is a session: `ParentalControlManager.beginSettingsSession()` on a fresh
+  `ParentalSettingsFragment`, `relock()` when it is destroyed and in `MainActivity.onStop`.
+- Re-matching blocks after a provider move goes through `BlockRules.rebuild`; with `keepIdMatches = true`
+  (the one-time repair, `ParentalRemapState.armRepair()`) it can add or move a block but never remove one
+  whose id still exists. `BlockedCategoryDao.replaceSection` writes the section in one transaction.
+- **`CredentialStore.load()` runs before `ProviderMigration`** (the diagnostic logger calls it while the app
+  object is built). Anything that needs to know the host changed must read `rewrittenFromHost()`, not compare
+  the saved host: that comparison always said "unchanged", which is why the v4.2.17 cleanup never ran on an
+  install that was signed in before the move.
+- **Restore never touches the login** (`BackupService.restoreBackupData`); only "Clear All Data" does, and it
+  ends on the sign-in screen.
+- **A debug build cannot be installed over the app on a stick** (different signing key, and uninstalling
+  wipes the login and data). A device test of unreleased code needs `assembleRelease`, which overwrites the
+  shipped APKs in `app/build/outputs/apk/release/` with a test build carrying the released version label. So:
+  copy `release/` to `apk/shipped-<version>/` first, build, move the result to `apk/test-<name>/`, and copy the
+  shipped files back (check the sha256). `load-firestick` installs from `release/`.
 
 ## Search ranks results (v5.2.5, released 2026-11-07)
 `search/SearchRanker.kt` (pure Kotlin, JUnit: `app/src/test/.../SearchRankerTest.kt`, 7 cases from the live
@@ -598,6 +658,38 @@ Fire TV Stick has 1GB RAM. Total feature overhead: ~3-6MB. Audio-only mode saves
 - Test migrations by installing the old APK, creating data, then installing the new APK — verify favorites, watch progress, and series tracking survive.
 
 ## Version Release History
+
+- **v5.3.3 (versionCode 123, released 2026-12-08) — MultiView restart rules + the 2026-12-06 parental /
+  backup work.** Owner's go: "please ship this new release", after his MultiView test on .107.
+  **(1) MultiView, a tile froze for good.** .107, four tiles, a 4-connection account with one stream on
+  another TV: the provider closed the 4th tile's stream (decoder "Input EOS", 3 sockets for 4 tiles) and
+  `MultiViewStallDetector.evaluateHealth()` returned unless the player was READY, so an ENDED tile kept its
+  last frame and a green dot. Now `SlotLiveness` judges every state. **(2) The restart needed a gate.** With
+  the tile restarting, the provider closed another stream for it, and so on; and a refused stream arrives as
+  a player ERROR, which hard-reset with no question asked. `RestartGate` + `mayRestart` (see the MultiView
+  section above). **(3) Dropped frames no longer restart a tile** (they did since v2.6.0): on .107 the three
+  background tiles reported 50+ dropped frames a second with four 59.96 fps channels and were each hard-reset
+  every 10s. Also `DROP_WINDOW_MS` 1s → 5s and the last full window's rate is carried (Media3 reports drops in
+  batches of 50; the health flipped twice a second). **(4)** B3 fixed (`rebindAfterRecovery`); the tile's
+  bottom gradient removed (owner: "remove the black film", it covered most of a small 1+3 tile: it was sized
+  from the SCREEN height); an emptied tile is covered (owner: "the picture stayed").
+  **(5) Parental / backup:** everything in "Parental filtering" below and `tasks/todo.md` (2026-12-06).
+  **Device-verified, the released files (candidate build, sha256 9a70098b… arm64 / c2a6be61… armeabi), on .84
+  (AFTKRT, parental ON) with .107 playing a channel = 5 streams wanted on 4:** installed over the test build,
+  signed in; four tiles filled; 8s later tile 3 `source gone (ended)` → `HOLD_FULL active=4 max=4` → "No free
+  connection" on the tile, the other three played 2 minutes with 0 recoveries; tile 4 removed → clean empty
+  tile; the next recheck read `active=3` → RESTART → picture back in 1.5s. Cold start: Home complete inside
+  30s with "For You — Live Now" present. 86 unit tests pass.
+  **NOT verified:** the 1+3 / Dual / Triple layouts on screen (the gradient view no longer exists in any);
+  four tiles on .107 with the final build (its run was on the build before (3): choppy at 9-19 fps per tile,
+  which (3) does not cure, it only stops the resets); `HOLD_SUSPECTED`; the signal-lost retry through the
+  gate; BUFFERING-static; a nuclear reset; the audio tile's stream ending; a panel that reports `active_cons`
+  late or not at all; any blocked category actually hidden, the PIN re-lock, Restore / Clear All Data
+  (needs the PIN on .84); Ooustick; phone. The first launch after the update on .84, minutes after the stick
+  woke, took ~3 minutes to load the catalogue (picker empty, hero "Loading…"); a cold start right after took
+  <30s. Not explained. **Seen, not changed:** the bottom bar's audio selector can put AUDIO on an empty tile;
+  a paused MultiView (Home pressed) keeps its 4 sockets open; test key presses on .107 landed in the owner's
+  own viewing (check the foreground screen before sending keys to a stick).
 
 - **v5.3.2 (versionCode 122, 2026-11-30) — VLC stop/release off the main thread, silent-connection reconnect
   for files, Movies/Series lists page past 3,000.**

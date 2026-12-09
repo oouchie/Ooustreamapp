@@ -29,19 +29,43 @@ class ParentalRemapState @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /**
+     * Arms the by-NAME re-match for a real provider move. It also switches the keep-ids mode off:
+     * after a move the stored ids are another panel's, and keeping the ones that happen to exist
+     * would block categories nobody chose.
+     */
     fun armAllSections() {
         prefs.edit().apply {
-            SECTIONS.forEach { putBoolean(key(it), true) }
+            SECTIONS.forEach {
+                putBoolean(key(it), true)
+                putBoolean(keepIdsKey(it), false)
+            }
         }.apply()
     }
+
+    /**
+     * Arms a re-match that also keeps every row whose id still exists (see
+     * [BlockRules.rebuild]). For installs where the stored ids may be either panel's.
+     */
+    fun armRepair() {
+        prefs.edit().apply {
+            SECTIONS.forEach {
+                putBoolean(key(it), true)
+                putBoolean(keepIdsKey(it), true)
+            }
+        }.apply()
+    }
+
+    fun keepsIds(section: String): Boolean = prefs.getBoolean(keepIdsKey(section), false)
 
     fun isPending(section: String): Boolean = prefs.getBoolean(key(section), false)
 
     fun clear(section: String) {
-        prefs.edit().putBoolean(key(section), false).apply()
+        prefs.edit().putBoolean(key(section), false).putBoolean(keepIdsKey(section), false).apply()
     }
 
     private fun key(section: String) = "remap_pending_$section"
+    private fun keepIdsKey(section: String) = "remap_keep_ids_$section"
 
     companion object {
         val SECTIONS = listOf("live", "vod", "series")

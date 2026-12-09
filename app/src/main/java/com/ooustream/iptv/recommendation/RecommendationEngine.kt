@@ -15,7 +15,10 @@ import javax.inject.Singleton
 data class BecauseYouWatchedRow(
     val seedTitle: String,
     val seedIcon: String?,
-    val recommendations: List<RecommendedItem>
+    val recommendations: List<RecommendedItem>,
+    /** "vod" / "series", and the seed's own category: the row's title names the seed. */
+    val seedType: String = "vod",
+    val seedCategoryId: String? = null
 )
 
 data class RecommendedItem(
@@ -25,7 +28,9 @@ data class RecommendedItem(
     val type: String,       // "live", "vod", "series"
     val score: Float,
     val reason: String,     // "Because you watch Sports", "Trending", etc.
-    val containerExtension: String? = null // needed for VOD playback URL
+    val containerExtension: String? = null, // needed for VOD playback URL
+    /** The provider category this pick came from: what a parental block is matched against. */
+    val categoryId: String? = null
 )
 
 @Singleton
@@ -34,16 +39,26 @@ class RecommendationEngine @Inject constructor(
     private val contentRepository: ContentRepository,
     private val favoriteDao: FavoriteDao,
     private val adultContentGuard: AdultContentGuard,
-    private val catalogCache: CatalogCache
+    private val catalogCache: CatalogCache,
+    private val contentFilterManager: com.ooustream.iptv.parental.ContentFilterManager
 ) {
     private var cachedRecommendations: List<RecommendedItem>? = null
     private var cacheTimestamp: Long = 0
     private val CACHE_DURATION = 30 * 60 * 1000L // 30 minutes
 
+    /**
+     * Every pick this engine hands out (Home's For You and Because You Watched rows, the Watch
+     * Next card) goes through here last, so a category blocked after the list was cached is
+     * hidden at once. A pick with no category is hidden while filtering is on.
+     */
+    private fun allowed(items: List<RecommendedItem>): List<RecommendedItem> =
+        items.filter { contentFilterManager.isSavedVisible(it.type, it.categoryId) }
+
     suspend fun getRecommendations(limit: Int = 20): List<RecommendedItem> {
+        contentFilterManager.awaitLoaded()
         val now = System.currentTimeMillis()
         if (cachedRecommendations != null && now - cacheTimestamp < CACHE_DURATION) {
-            return cachedRecommendations!!
+            return allowed(cachedRecommendations!!)
         }
 
         val recommendations = mutableListOf<RecommendedItem>()
@@ -68,9 +83,12 @@ class RecommendationEngine @Inject constructor(
             val maxVodCount = topVodCategories.firstOrNull()?.totalCount ?: 1
             // Adult categories are never fetched here: their picks are dropped from Home anyway,
             // and one of them held 125k titles on 2026-11-04 (a whole-list download per refresh).
-            val adult = adultContentGuard.ensure()
+            // Fail CLOSED: with the adult ids unknown, an adult category cannot be told apart, so
+            // no picks at all (the old `adult?.… == true` let every category through on null).
+            val adult = adultContentGuard.ensure() ?: return emptyList()
             for (catCount in topVodCategories) {
-                if (adult?.isAdultCategory("vod", catCount.categoryId) == true) continue
+                if (adult.isAdultCategory("vod", catCount.categoryId)) continue
+                if (contentFilterManager.isBlocked("vod", catCount.categoryId)) continue
                 try {
                     val streams = contentRepository.getVodStreams(catCount.categoryId)
                     val categoryName = contentRepository.getVodCategories()
@@ -87,7 +105,8 @@ class RecommendationEngine @Inject constructor(
                                     type = "vod",
                                     score = 0.4f * (catCount.totalCount.toFloat() / maxVodCount),
                                     reason = "Because you watch $categoryName",
-                                    containerExtension = stream.containerExtension
+                                    containerExtension = stream.containerExtension,
+                                    categoryId = catCount.categoryId
                                 )
                             )
                         }
@@ -97,6 +116,8 @@ class RecommendationEngine @Inject constructor(
             // Get Series from top categories
             val maxSeriesCount = topSeriesCategories.firstOrNull()?.totalCount ?: 1
             for (catCount in topSeriesCategories) {
+                if (adult.isAdultCategory("series", catCount.categoryId)) continue
+                if (contentFilterManager.isBlocked("series", catCount.categoryId)) continue
                 try {
                     val series = contentRepository.getSeries(catCount.categoryId)
                     val categoryName = contentRepository.getSeriesCategories()
@@ -112,7 +133,8 @@ class RecommendationEngine @Inject constructor(
                                     icon = s.cover,
                                     type = "series",
                                     score = 0.4f * (catCount.totalCount.toFloat() / maxSeriesCount),
-                                    reason = "Because you watch $categoryName"
+                                    reason = "Because you watch $categoryName",
+                                    categoryId = catCount.categoryId
                                 )
                             )
                         }
@@ -125,7 +147,8 @@ class RecommendationEngine @Inject constructor(
             val favCategoryIds = favorites.mapNotNull { it.categoryId }.distinct().take(3)
             for (catId in favCategoryIds) {
                 if (catId in coveredVodCategoryIds) continue // already covered
-                if (adult?.isAdultCategory("vod", catId) == true) continue
+                if (adult.isAdultCategory("vod", catId)) continue
+                if (contentFilterManager.isBlocked("vod", catId)) continue
                 try {
                     val streams = contentRepository.getVodStreams(catId)
                     streams.filter { "vod_${it.streamId}" !in watchedStreamIds }
@@ -139,7 +162,8 @@ class RecommendationEngine @Inject constructor(
                                     type = "vod",
                                     score = 0.2f,
                                     reason = "From your favorites",
-                                    containerExtension = stream.containerExtension
+                                    containerExtension = stream.containerExtension,
+                                    categoryId = catId
                                 )
                             )
                         }
@@ -156,7 +180,7 @@ class RecommendationEngine @Inject constructor(
 
         cachedRecommendations = result
         cacheTimestamp = System.currentTimeMillis()
-        return result
+        return allowed(result)
     }
 
     fun clearCache() {
@@ -180,9 +204,10 @@ class RecommendationEngine @Inject constructor(
      * category pool by similarity. Series: genre/cast already on list objects.
      */
     suspend fun getGroupedRecommendations(maxRows: Int = 3): List<BecauseYouWatchedRow> {
+        contentFilterManager.awaitLoaded()
         val now = System.currentTimeMillis()
         if (cachedGrouped != null && now - groupedCacheTimestamp < CACHE_DURATION) {
-            return cachedGrouped!!
+            return allowedRows(cachedGrouped!!)
         }
 
         val rows = mutableListOf<BecauseYouWatchedRow>()
@@ -223,7 +248,19 @@ class RecommendationEngine @Inject constructor(
                         val seedTitle = candidates.first().reason
                             .removePrefix("Because You Watched ")
                         val (_, seedIcon) = resolveSeedTitleAndIcon(seed.type, seed.streamId, seed.categoryId)
-                        rows.add(BecauseYouWatchedRow(seedTitle, seedIcon, candidates))
+                        // The play log rarely carries a category, so read the seed's from the
+                        // catalogue (already in memory: the row builders just used it).
+                        val seedCategoryId = seed.categoryId ?: when (seed.type) {
+                            "vod" -> catalogCache.vod().firstOrNull { it.streamId == seed.streamId }?.categoryId
+                            "series" -> catalogCache.series().firstOrNull { it.seriesId == seed.streamId }?.categoryId
+                            else -> null
+                        }
+                        rows.add(
+                            BecauseYouWatchedRow(
+                                seedTitle, seedIcon, candidates,
+                                seedType = seed.type, seedCategoryId = seedCategoryId
+                            )
+                        )
                     }
                 } catch (_: Exception) { }
             }
@@ -231,8 +268,14 @@ class RecommendationEngine @Inject constructor(
 
         cachedGrouped = rows
         groupedCacheTimestamp = System.currentTimeMillis()
-        return rows
+        return allowedRows(rows)
     }
+
+    /** A row whose SEED is now blocked goes entirely: its title is printed on Home. */
+    private fun allowedRows(rows: List<BecauseYouWatchedRow>): List<BecauseYouWatchedRow> =
+        rows.filter { contentFilterManager.isSavedVisible(it.seedType, it.seedCategoryId) }
+            .map { it.copy(recommendations = allowed(it.recommendations)) }
+            .filter { it.recommendations.isNotEmpty() }
 
     /**
      * Build a "Because You Watched" row for a VOD seed by fetching the seed's
@@ -257,7 +300,8 @@ class RecommendationEngine @Inject constructor(
         // Search ALL VOD for genre/cast matches — not limited to same category.
         // Shuffle to get variety, then cap at 40 info fetches to avoid overloading.
         val allVod = catalogCache.vod()
-        val unwatched = allVod
+        // Blocked categories are left out BEFORE the 40 are drawn, so a block does not thin the row.
+        val unwatched = contentFilterManager.filterContent("vod", allVod) { it.categoryId }
             .filter { "vod_${it.streamId}" !in watchedIds && it.streamId != seedId }
             .shuffled()
             .take(40)
@@ -283,7 +327,8 @@ class RecommendationEngine @Inject constructor(
                                 type = "vod",
                                 score = score,
                                 reason = "Because You Watched $seedTitle",
-                                containerExtension = stream.containerExtension
+                                containerExtension = stream.containerExtension,
+                                categoryId = stream.categoryId
                             )
                         } else null
                     } catch (_: Exception) { null }
@@ -314,7 +359,7 @@ class RecommendationEngine @Inject constructor(
         if (seedGenres.isEmpty() && seedCast.isEmpty()) return emptyList()
 
         // Score all unwatched series by genre/cast overlap
-        val scored = allSeries
+        val scored = contentFilterManager.filterContent("series", allSeries) { it.categoryId }
             .filter { "series_${it.seriesId}" !in watchedIds && it.seriesId != seedId }
             .mapNotNull { s ->
                 val genres = parseTokens(s.genre)
@@ -331,7 +376,8 @@ class RecommendationEngine @Inject constructor(
                         icon = s.cover,
                         type = "series",
                         score = score,
-                        reason = "Because You Watched $seedTitle"
+                        reason = "Because You Watched $seedTitle",
+                        categoryId = s.categoryId
                     )
                 } else null
             }

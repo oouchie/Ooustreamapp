@@ -37,7 +37,8 @@ class EpgGridViewModel @Inject constructor(
     private val favoriteRepository: FavoriteRepository,
     private val epgCacheRepository: EpgCacheRepository,
     private val contentFilterManager: ContentFilterManager,
-    val smartEpgFiller: SmartEpgFiller
+    val smartEpgFiller: SmartEpgFiller,
+    private val favoriteRemapper: com.ooustream.iptv.data.repository.FavoriteRemapper
 ) : ViewModel() {
 
     private val _channels = MutableStateFlow<List<LiveStream>>(emptyList())
@@ -129,7 +130,10 @@ class EpgGridViewModel @Inject constructor(
             try {
                 val list = when {
                     categoryId == FAVORITES_ID || categoryId == null -> {
-                        val favs = favoriteRepository.getFavoritesListByType("live")
+                        if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("live")
+                        val favs = contentFilterManager.filterSaved(
+                            "live", favoriteRepository.getFavoritesListByType("live")
+                        ) { it.categoryId }
                         if (favs.isNotEmpty()) {
                             this@EpgGridViewModel.categoryName = "Favorites"
                             favs.map { fav ->

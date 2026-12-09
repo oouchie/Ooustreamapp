@@ -24,6 +24,36 @@ class ParentalSettingsFragment : Fragment() {
 
     private val viewModel: ParentalSettingsViewModel by viewModels()
 
+    @javax.inject.Inject
+    lateinit var parentalControlManager: ParentalControlManager
+
+    /**
+     * This screen is only ever opened straight after a correct PIN (or first-time setup), so a
+     * fresh instance starts a settings session. A copy restored from saved state after the
+     * process died does not: it has to go back through the PIN.
+     */
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) parentalControlManager.beginSettingsSession()
+    }
+
+    /**
+     * The app was left and came back with this screen still on top (the activity ended the
+     * session in onStop), or the screen was restored: step back so the PIN is asked again.
+     */
+    override fun onStart() {
+        super.onStart()
+        if (!parentalControlManager.settingsSessionOpen && parentalControlManager.hasPinSet()) {
+            parentFragmentManager.popBackStack()
+        }
+    }
+
+    /** Leaving Parental Settings for good (not just covered by Change PIN) asks for the PIN again. */
+    override fun onDestroy() {
+        super.onDestroy()
+        if (activity?.isChangingConfigurations != true) parentalControlManager.relock()
+    }
+
     private lateinit var tabLive: TextView
     private lateinit var tabVod: TextView
     private lateinit var tabSeries: TextView

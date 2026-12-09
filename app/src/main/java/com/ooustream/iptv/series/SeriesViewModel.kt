@@ -30,7 +30,8 @@ class SeriesViewModel @Inject constructor(
     private val favoriteRepository: FavoriteRepository,
     private val contentFilterManager: ContentFilterManager,
     private val catalogCache: CatalogCache,
-    private val adultContentGuard: AdultContentGuard
+    private val adultContentGuard: AdultContentGuard,
+    private val favoriteRemapper: com.ooustream.iptv.data.repository.FavoriteRemapper
 ) : BaseViewModel() {
 
     private val _categories = MutableStateFlow<List<Category>>(emptyList())
@@ -75,12 +76,16 @@ class SeriesViewModel @Inject constructor(
                     _categories.value = contentFilterManager.filterCategories("series", categories)
                     buildBrowseIndex()
                     if (_selectedCategoryId.value == FAVORITES_ID) {
-                        val favCount = favoriteRepository.getFavoritesListByType("series").size
+                        // The FILTERED list: the raw first category may be a blocked one.
+                        if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("series")
+                        val favCount = contentFilterManager.filterSaved(
+                            "series", favoriteRepository.getFavoritesListByType("series")
+                        ) { it.categoryId }.size
                         if (favCount == 0) {
-                            categories.firstOrNull()?.let { selectCategory(it.categoryId) }
+                            _categories.value.firstOrNull()?.let { selectCategory(it.categoryId) }
                         }
                     } else if (_selectedCategoryId.value == null) {
-                        categories.firstOrNull()?.let { selectCategory(it.categoryId) }
+                        _categories.value.firstOrNull()?.let { selectCategory(it.categoryId) }
                     }
                     _isLoading.value = false
                 }
@@ -129,7 +134,10 @@ class SeriesViewModel @Inject constructor(
             try {
                 when {
                     categoryId == FAVORITES_ID -> {
-                        val favs = favoriteRepository.getFavoritesListByType("series")
+                        if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("series")
+                        val favs = contentFilterManager.filterSaved(
+                            "series", favoriteRepository.getFavoritesListByType("series")
+                        ) { it.categoryId }
                         _seriesList.value = favs.map { fav ->
                             Series(
                                 num = null,

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Environment
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.room.withTransaction
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
 import com.ooustream.iptv.data.local.dao.ChannelWatchLogDao
@@ -34,6 +35,7 @@ class BackupService @Inject constructor(
     private val searchHistoryDao: SearchHistoryDao,
     private val channelWatchLogDao: ChannelWatchLogDao,
     private val credentialStore: CredentialStore,
+    private val database: com.ooustream.iptv.data.local.OoustreamDatabase,
     @ApplicationContext private val context: Context
 ) {
 
@@ -169,22 +171,32 @@ class BackupService @Inject constructor(
         }
     }
 
+    /**
+     * Replaces favorites and watch history with the backup's, and nothing else.
+     *
+     * Before v5.3.3 this began with [clearAllData], which also wiped the saved LOGIN: every
+     * restore signed the customer out, and the next play crashed ("Not logged in"). It also
+     * cleared first and inserted after with no transaction, so pasting `{}` deleted everything
+     * and reported "Restored 0 items".
+     */
     private suspend fun restoreBackupData(backupData: BackupData): Int {
-        clearAllData()
-
-        var restoredCount = 0
-
-        backupData.favorites.forEach { favorite ->
-            favoriteDao.insert(favorite)
-            restoredCount++
+        require(BackupData.hasContent(backupData)) {
+            "This backup has no favorites or watch history in it. Nothing was changed."
         }
-
-        backupData.watchProgress.forEach { progress ->
-            watchProgressDao.upsert(progress)
-            restoredCount++
+        return database.withTransaction {
+            favoriteDao.clearAll()
+            watchProgressDao.clearAll()
+            var restoredCount = 0
+            backupData.favorites.forEach { favorite ->
+                favoriteDao.insert(favorite)
+                restoredCount++
+            }
+            backupData.watchProgress.forEach { progress ->
+                watchProgressDao.upsert(progress)
+                restoredCount++
+            }
+            restoredCount
         }
-
-        return restoredCount
     }
 
     suspend fun clearAllData() = withContext(Dispatchers.IO) {

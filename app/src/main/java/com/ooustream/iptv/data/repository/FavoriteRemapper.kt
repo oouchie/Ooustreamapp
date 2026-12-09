@@ -6,6 +6,7 @@ import com.ooustream.iptv.data.model.Series
 import com.ooustream.iptv.data.model.VodStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -30,10 +31,61 @@ import javax.inject.Singleton
 @Singleton
 class FavoriteRemapper @Inject constructor(
     private val favoriteDao: FavoriteDao,
-    private val diagnosticLogger: StreamDiagnosticLogger
+    private val diagnosticLogger: StreamDiagnosticLogger,
+    private val catalogCache: CatalogCache
 ) {
     private val vodDone = AtomicBoolean(false)
     private val seriesDone = AtomicBoolean(false)
+    private val fillMutex = kotlinx.coroutines.sync.Mutex()
+    /** Favorite row ids ("vod_123") whose category was already looked up in this process. */
+    private val triedFill = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Gives a category to favorites that were saved without one ("live", "vod" or "series").
+     *
+     * A saved row with no category is hidden while parental filtering is on
+     * (BlockRules.keepSaved), so without this a parent's own favorites could vanish. Every
+     * favorites list calls it before reading, and only while filtering is on. It costs one Room
+     * read when nothing is missing, and one pass over the shared catalogue when something is.
+     *
+     * Each row is looked up once per process ([triedFill]): a favorite the catalogue does not
+     * list (an adult title, a channel the provider removed) stays hidden, and must not trigger a
+     * catalogue load on every open. Rows that arrive later (a restore) are new ids, so they are
+     * looked up when they appear. A failed load marks nothing as tried, so the next open retries.
+     */
+    suspend fun fillMissingCategories(type: String) = withContext(Dispatchers.Default) {
+        fillMutex.withLock {
+            val missing = favoriteDao.getFavoritesListByType(type)
+                .filter { it.categoryId == null && it.id !in triedFill }
+            if (missing.isEmpty()) return@withLock
+            try {
+                val wanted = missing.associateBy { it.streamId }
+                val found = HashMap<Int, String>()
+                when (type) {
+                    "live" -> for (c in catalogCache.live()) {
+                        if (c.streamId in wanted) c.categoryId?.let { cat -> found[c.streamId] = cat }
+                    }
+                    "vod" -> for (m in catalogCache.vod()) {
+                        if (m.streamId in wanted) m.categoryId?.let { cat -> found[m.streamId] = cat }
+                    }
+                    "series" -> for (sr in catalogCache.series()) {
+                        if (sr.seriesId in wanted) sr.categoryId?.let { cat -> found[sr.seriesId] = cat }
+                    }
+                }
+                found.forEach { (streamId, categoryId) ->
+                    favoriteDao.insert(wanted.getValue(streamId).copy(categoryId = categoryId))
+                }
+                triedFill.addAll(missing.map { it.id })
+                diagnosticLogger.logAppEvent(
+                    "FAVORITES_CATEGORY_FILLED", "type=$type filled=${found.size} of=${missing.size}"
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                // No network: the rows stay hidden (closed) and the next open tries again.
+            }
+        }
+    }
 
     /**
      * @param catalog the RAW movie list, unfiltered (see [WatchHistoryPruner.pruneVod]).
@@ -66,6 +118,26 @@ class FavoriteRemapper @Inject constructor(
         try {
             val favorites = favoriteDao.getFavoritesListByType(type)
             if (favorites.isEmpty()) return@withContext
+
+            // A favorite saved from Search before v5.3.3 carries no category, and a saved row
+            // with no category is hidden while parental filtering is on (BlockRules.keepSaved).
+            // The catalogue knows the category: fill it in once.
+            val missing = favorites.filter { it.categoryId == null }.associateBy { it.streamId }
+            if (missing.isNotEmpty()) {
+                var filled = 0
+                for (item in catalog) {
+                    val fav = missing[idOf(item)] ?: continue
+                    val categoryId = toTitle(item).categoryId ?: continue
+                    favoriteDao.insert(fav.copy(categoryId = categoryId))
+                    filled++
+                }
+                if (filled > 0) {
+                    diagnosticLogger.logAppEvent(
+                        "FAVORITES_CATEGORY_FILLED", "type=$type filled=$filled of=${missing.size}"
+                    )
+                }
+            }
+
             val live = catalog.mapTo(HashSet(catalog.size * 2)) { idOf(it) }
             val dead = favorites.filter { it.streamId !in live && alsoLive.binarySearch(it.streamId) < 0 }
             if (dead.isEmpty()) return@withContext

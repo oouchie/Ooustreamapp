@@ -1,3 +1,167 @@
+# 2026-12-08 — v5.3.3 RELEASED: MultiView restart rules + the parental / backup work below
+
+Owner on .107 (onn 4K Pro): "check the multi player now one channel frozen", "remove the black film over the
+channels especially for the 1 x 3 view", "when i removed slot 4 channel, the picture stayed, clean that up",
+then "please ship this new release".
+
+## Plan
+- [x] 1. Why the tile froze: the provider closed its stream (5 wanted on a 4-connection account) and MultiView
+  never looked at a tile that was not READY. `SlotLiveness` + `SlotLivenessTest` (7).
+- [x] 2. B3: `rebindAfterRecovery` keeps the ladder and the cooldown.
+- [x] 3. A gone tile asks the account before reconnecting: `RestartGate` + `RestartGateTest` (7),
+  `MultiViewFragment.mayRestart`; player errors and the 30s retry go through it too.
+- [x] 4. Dropped frames no longer restart a tile (measured: 42 hard resets in 4 minutes on .107, none useful).
+- [x] 5. Bottom gradient removed from the tiles; an emptied tile is covered.
+- [x] 6. Release-visible log `OOUSTREAM_MV`.
+- [x] 7. 86 unit tests, release build, device check on .84, version 5.3.3 (123), `update.json`, release.
+
+## Review
+- Seen on .84 with the released files, .107 playing a channel at the same time: tile 3 closed by the provider →
+  `HOLD_FULL active=4 max=4` → "No free connection" → 0 recoveries on the other three for 2 minutes → tile 4
+  removed (clean tile) → `active=3` → tile 3 back in 1.5s. Cold start <30s, Home rows complete.
+- Seen on .107 on the build BEFORE step 4: four 59.96 fps tiles show 9-19 fps each (SurfaceFlinger), the
+  background tiles reset every 10s. Step 4 stops the resets; it does not make that box decode four 60 fps
+  streams at full rate. Whether three tiles are smooth there was not measured.
+- Not seen: 1+3 / Dual / Triple on screen; .107 on the final build; the other gate branches; Ooustick; the
+  parental blocks (still needs the PIN on .84). Full list: CLAUDE.md v5.3.3.
+- **.84 runs the released 5.3.3. .107 still runs a TEST build labelled 5.3.2** (the 18:51 one: gate in, step 4
+  not in); the owner was watching on it, so it was left alone. It will be offered 5.3.3 in the app.
+- Open for the owner: B5 (should MultiView limit its tiles to the account's free connections up front?);
+  the choppy four-tile picture on the onn box.
+
+# 2026-12-06 — Release 1 from the bug sweep: parental gaps + Clear All Data / Restore — RELEASED in v5.3.3 (2026-12-08); blocks not yet seen on a device
+
+Owner: "lets go with your recommend" (one release for the parental gaps plus the Clear All Data / Restore
+wipe; a second for the Home main-thread work, the intro and Classic's Retry; Smarters' features wait).
+Decisions taken with that go: a favorite is NOT exempt from a block; MultiView's connection limit is not in this.
+
+## Plan
+- [x] 1. One shared rule set: `parental/BlockRules.kt` (pure, JUnit) + `ContentFilterManager.filterSaved /
+  isSavedVisible / filterByCategoryName`. A saved row with no known category is hidden while filtering is on.
+- [x] 2. Favorites everywhere (P2): Favorites screen, Live TV chip, guide, Movies, Series, MultiView picker.
+- [x] 3. Search saves the category with a favorite; old rows saved without one are filled from the catalogue
+  (`FavoriteRemapper`: movies/series when Home loads, live when Live TV or Favorites opens with filtering on).
+- [x] 4. MultiView picker + auto-fill filtered (P1 / A4).
+- [x] 5. `RecommendationEngine` (P3, P4): picks carry their category, blocked categories skipped, adult ids
+  unknown = no picks, cached lists re-checked on every read. Home "For You: Live Now" filtered by category name.
+- [x] 6. Search offline fallback filtered by category name (P5).
+- [x] 7. Deep links (P6): `ooustream://live|vod` and the playtest links refuse a blocked or unknown title.
+- [x] 8. PIN re-lock (P7): leaving Parental Settings, or the app going to the background, asks for the PIN again.
+- [x] 9. Provider-move repair (A1 / P8): `CredentialStore.load()` notes the host it moved from, the migration
+  reads that note, and a one-time re-match of blocks runs on every install (never unblocks an id blocked today).
+- [x] 10. `CatalogCache`: an empty movie category list is a failed load (P9).
+- [x] 11. Restore keeps the login, refuses an empty backup, one transaction; Clear All Data goes to sign-in (A3).
+- [x] 12. B9: Movies / Series open on the first VISIBLE category.
+- [x] 13. Unit tests + debug build.
+- [x] 14. Independent review of the diff (reviewer agent), findings fixed (list below).
+- [ ] 15. Device walk on a Fire TV AND an Ooustick. PARTLY done on .84 (owner: "84"); see "Device pass" below.
+  Blocked on the PIN that is already set on .84. No Ooustick yet.
+- [x] 16. Owner's go (2026-12-08, "please ship this new release") → version 5.3.3 (123), released.
+
+## Review (2026-12-06, 23:10)
+- `:app:testDebugUnitTest` 10 suites / 72 tests, 0 failures (21 new: `BlockRulesTest` 17, `BackupDataTest` 4),
+  re-run after the review fixes (23:06).
+  `:app:assembleDebug` clean → `app/build/outputs/apk/debug/` (both ABIs).
+- `assembleRelease` was started and STOPPED on purpose: it writes to `app/build/outputs/apk/release/`, where the
+  shipped 5.3.2 files still are (dated 2026-11-30, untouched), and the working tree still carries the 5.3.2
+  label. A release build of this tree before the version bump would be a test build named 5.3.2.
+  So R8 / the release variant has NOT been built with these changes.
+- Nothing was run on a device. None of the parental paths has been seen on a TV.
+- Behaviour a customer will notice with parental controls ON: a favorite in a blocked category disappears from
+  every favorites list; the PIN is asked again each time Parental Settings is opened; if one adult-named category
+  was blocked, the one-time repair re-blocks every adult-named category (the documented v4.2.17 rule).
+- With parental controls OFF every new filter is a pass-through (`BlockRules.keepSaved(active = false)`).
+- Independent review of the diff: found no way to unblock anything blocked today and no way round the PIN.
+  Its findings, and what was done:
+  1. Blocks are read from the database a moment after start, so a cold-start deep link could be judged against
+     an empty set → `ContentFilterManager.awaitLoaded()`, awaited by the deep links and the recommendation engine.
+  2. The favorites category fill ran once per process and not from every list → `FavoriteRemapper.
+     fillMissingCategories(type)`, called by every favorites list while filtering is on; each row is looked up
+     once per process, a failed load retries.
+  3. A block added during a re-match could be lost between the read and the write → `BlockedCategoryDao.
+     rebuildSection` (read + rebuild + write in one transaction); cancellation is no longer swallowed.
+  4. Two categories with the same name: only the first was re-blocked → all of them are (new test).
+  5. A real provider move could run in the repair's keep-ids mode → `armAllSections()` switches it off, and the
+     repair is skipped (marked done) on a launch that is itself a real move.
+  6. `CatalogCache` threw on ANY empty movie category list, which would also hit an account with no movies →
+     it now fails only when there ARE movies and no categories.
+  7. Kept on purpose: with the adult id list not yet known, For You and Watch Next show nothing, also for
+     customers with parental controls off (the same rule Because You Watched already had; adult is kept off
+     Home for everyone since v5.0.3). The list is saved on the device, so this is the first minutes of a fresh
+     install or a failed first fetch.
+  8. Accepted: leaving the app (an external player, the YouTube app) in the middle of Change PIN re-locks, and
+     the parent re-enters the PIN.
+- Left as it was: parental controls switched off with a PIN still set opens Parental Settings without the PIN
+  (`relock()` follows `setEnabled`); the 30-minute temporary unlock; MultiView's connection limit.
+
+## Device pass on .84 (AFTKRT, 2026-12-06 23:08–23:45), parental controls already ON, PIN not known to me
+Build proof: release-signed test build of the working tree (still labelled 5.3.2 / 122), installed with
+`install -r` over the app; `lastUpdateTime` 23:40:42, installed size 57,730,254 = the test file; the pulled
+`base.apk` of the first test build contained `PARENTAL_REPAIR`, `DEEP_LINK_BLOCKED`, `FAVORITES_CATEGORY_FILLED`.
+The shipped 5.3.2 files are back in `app/build/outputs/apk/release/` (sha256 daccf22f… / 14e500e1…, copy in
+`apk/shipped-5.3.2/`); the test build is in `apk/test-parental-2026-12-06/`. **.84 is running the test build.**
+**.107 (onn 4K Pro, Google TV, Android 14, amlogic s7d, 3GB, armeabi-v7a; a fresh device, no login, parental
+controls never set) is running the test build too** since 2026-12-08 17:52 (installed size 57,730,254, over a
+5.3.2 installed minutes earlier). The owner asked for it to test MultiView. Nothing walked on it yet.
+
+Seen:
+- Update over 5.3.2: came up signed in, Home rendered, same process alive throughout, no crash / ANR record.
+- Favorites: 8 items before (5.3.2) and 8 after, with filtering on.
+- `ooustream://vod/999999999` (unknown title): toast "That isn't available with parental controls on.", nothing played.
+- `ooustream://vod/171339` (Inconceivable): played (VLC, resumed at 8:05).
+- MultiView picker: opens, lists categories and the favorite channels.
+- Parental Controls in Settings asks for the PIN.
+- **Regression caught by this walk and fixed:** Home lost "For You — Live Now" on the first test build. The
+  picks were filtered by category NAME, and the watch log never stores one (`onChannelStarted(channel, null)`),
+  so every pick was hidden while filtering was on. Now the category comes from the channel list by channel id.
+  A/B on the same stick: 5.3.2 → Continue Watching, For You — Live Now, Because You Watched Inconceivable,
+  Top 10, Pick Up & New, Trending Now, Trending Series; fixed build → the same seven rows.
+
+NOT seen (all need a block I can set, which needs the PIN):
+- A blocked category hidden in each of the nine places; a blocked favorite hidden; a blocked deep link refused.
+- The PIN re-lock (leave Parental Settings, come back; background the app).
+- What the one-time repair did on this stick (the events go to the diagnostic log, not logcat).
+- Clear All Data / Restore: not run on the owner's stick (it replaces favorites and history).
+- Ooustick. Parental controls OFF on a device.
+
+Finding to raise with the owner: with parental controls showing ON, .84's Live TV lists "18+ | Nutflix",
+"18+ | Nutflix 4K" and "18+ | Adult Time" on 5.3.2 AND on the test build. So no adult-named live category is in
+this stick's block list today (or the list is empty). Whether that is the September provider move (A1) or the
+owner's own choice cannot be told without opening Parental Settings.
+
+# 2026-12-06 — Full-app bug sweep (v5.3.2, main) — FOUND AND LOGGED, waiting on the owner's picks
+
+Owner: "we need to do a bug sweep of the full app. Lets use the agents we can use."
+Method (replica-test's, adapted): find → verify → log → owner picks → failing test first, then the fix.
+Nothing is fixed in this pass.
+
+- [x] 1. Nine read-only reviewers in parallel, one area each (no edits, no gradle, no adb: the sticks are in use)
+  - A VLC player (`player/vlc`, launcher, engine prefs, error probe)
+  - B Classic player core (`OoustreamPlaybackFragment`, glue, `PlayerViewModel`, buffers, audio pipeline)
+  - C Player overlays + trailer + intro
+  - D MultiView + live preview
+  - E Home (Leanback Home, Hub, recommendations, workers)
+  - F Movies / Series (grids, Spotlight, detail, catalog sidebar, shared card code)
+  - G Live TV, guide, search, favorites, catch-up
+  - H Data layer (repositories, Room, network, migrations)
+  - I App shell: MainActivity, deep links, auth, parental, settings, update, backup, diagnostics, manifest
+- [x] 2. JVM unit tests run once (`:app:testDebugUnitTest`)
+- [x] 3. Every S1/S2 finding re-read in the code by me before it is logged (a reviewer's claim is not a fact)
+- [x] 4. Log to `tasks/bugs.md`: S1–S4, file:line, trigger, confirmed / suspected
+- [ ] 5. STOP: owner picks what to fix
+- [ ] 6. Not in this pass: a device walk (Fire TV + Ooustick), which static reading cannot replace
+
+## Review (2026-12-06)
+- All nine reviewers reported. Unit tests: 8 suites / 51 tests, 0 failures.
+- `tasks/bugs.md`: 5 S1, 18 S2, about 60 S3/S4. Every S1 and S2 was re-read in the code by me; none was
+  overturned. Three were lowered from the reviewer's S1 (adult strip on an empty category list, unguarded
+  encrypted storage, Watch Next) because the trigger is hypothetical or the reach is narrow. S3/S4 are logged
+  as the reviewers reported them.
+- The pattern: parental controls have gaps in nine places (table at the top of `tasks/bugs.md`).
+- Nothing was run on a device and nothing was fixed.
+- Same evening, also for the owner: IPTV Smarters 3.1.5.1 static comparison, functionality only →
+  `tasks/smarters-comparison-2026-12-06.md` (no decompiler on this Mac, so no control flow; confidence labels inside).
+
 # 2026-11-30 — v5.3.2 (versionCode 122): RELEASED after a device test on .82
 
 Owner: "lets release update, i havent had any errors" (17:40). Checked before shipping:

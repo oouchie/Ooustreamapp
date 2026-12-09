@@ -150,6 +150,33 @@ class ParentalControlManager @Inject constructor(
     }
 
     /**
+     * Puts the PIN back in front of Parental Settings. Called when that screen is left and when
+     * the app goes to the background: before v5.3.3 one correct PIN left the settings open for as
+     * long as the app process lived, which on a Fire TV can be days.
+     *
+     * With parental controls switched off there is nothing to protect, so it stays unlocked,
+     * matching [setEnabled].
+     */
+    fun relock() {
+        settingsSessionOpen = false
+        _isLocked.value = _isEnabled.value
+    }
+
+    /**
+     * True from the moment Parental Settings is opened (which only happens straight after a
+     * correct PIN or first-time setup) until [relock]. Kept apart from [isLocked] on purpose:
+     * [setPin] and [setEnabled] set `isLocked` while the parent is still inside the settings, so
+     * that flag cannot say whether THIS visit was authorised.
+     */
+    @Volatile
+    var settingsSessionOpen: Boolean = false
+        private set
+
+    fun beginSettingsSession() {
+        settingsSessionOpen = true
+    }
+
+    /**
      * Enable or disable parental controls entirely.
      * Disabling also removes the lock state.
      */

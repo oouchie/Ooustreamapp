@@ -55,6 +55,9 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var credentialStore: CredentialStore
     @Inject lateinit var contentRepository: ContentRepository
     @Inject lateinit var userPlanManager: UserPlanManager
+    @Inject lateinit var contentFilterManager: com.ooustream.iptv.parental.ContentFilterManager
+    @Inject lateinit var parentalControlManager: com.ooustream.iptv.parental.ParentalControlManager
+    @Inject lateinit var catalogCache: com.ooustream.iptv.data.repository.CatalogCache
     @Inject lateinit var streamDiagnosticLogger: com.ooustream.iptv.common.StreamDiagnosticLogger
 
     private var sidebar: QuickSidebar? = null
@@ -403,6 +406,35 @@ class MainActivity : FragmentActivity() {
      * `ooustream://playtest/...` — the same stream in the VLC player or the Classic player, built
      * the same way for both, so the two engines can be compared title for title.
      */
+    /**
+     * A link to a movie opens only when parental filtering would show that movie. With filtering
+     * on, a title the catalogue does not list (adult titles are left out of it) is refused: an
+     * unknown category is never treated as allowed.
+     */
+    private suspend fun vodLinkAllowed(streamId: Int): Boolean {
+        contentFilterManager.awaitLoaded()
+        if (!contentFilterManager.isFilteringActive) return true
+        val categoryId = try {
+            catalogCache.vod().firstOrNull { it.streamId == streamId }?.categoryId
+        } catch (_: Exception) {
+            null
+        }
+        return contentFilterManager.isSavedVisible("vod", categoryId)
+    }
+
+    private fun refuseBlockedLink(type: String, id: Int) {
+        streamDiagnosticLogger.logAppEvent("DEEP_LINK_BLOCKED", "type=$type id=$id reason=parental")
+        android.widget.Toast.makeText(
+            this, "That isn't available with parental controls on.", android.widget.Toast.LENGTH_LONG
+        ).show()
+    }
+
+    /** The PIN is asked again once the app has been left: see ParentalControlManager.relock. */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) parentalControlManager.relock()
+    }
+
     private fun openPlayTest(requested: DeepLinkTarget.PlayTest) {
         lifecycleScope.launch {
             val target = if (requested.query != null) {
@@ -420,8 +452,16 @@ class MainActivity : FragmentActivity() {
                 "live" -> {
                     type = ContentType.LIVE
                     url = contentRepository.buildLiveStreamUrl(target.id)
-                    val all = try { contentRepository.getLiveStreams() } catch (_: Exception) { emptyList() }
+                    contentFilterManager.awaitLoaded()
+                    val all = contentFilterManager.filterContent(
+                        "live",
+                        try { contentRepository.getLiveStreams() } catch (_: Exception) { emptyList() }
+                    ) { it.categoryId }
                     val idx = all.indexOfFirst { it.streamId == target.id }
+                    if (idx < 0 && contentFilterManager.isFilteringActive) {
+                        refuseBlockedLink("live", target.id)
+                        return@launch
+                    }
                     all.getOrNull(idx)?.let { ch ->
                         com.ooustream.iptv.player.ChannelListHolder.channels = all
                         com.ooustream.iptv.player.ChannelListHolder.currentIndex = idx
@@ -430,6 +470,10 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 "vod" -> {
+                    if (!vodLinkAllowed(target.id)) {
+                        refuseBlockedLink("vod", target.id)
+                        return@launch
+                    }
                     type = ContentType.VOD
                     val info = try { contentRepository.getVodInfo(target.id) } catch (_: Exception) { null }
                     val ext = target.ext
@@ -545,10 +589,18 @@ class MainActivity : FragmentActivity() {
                     } catch (_: Exception) {
                         emptyList()
                     }
-                    val idx = allChannels.indexOfFirst { it.streamId == streamId }
-                    val channel = allChannels.getOrNull(idx)
+                    // A link plays only what the Live TV screen would show: the zap list is the
+                    // FILTERED list, and a channel that is not in it does not open.
+                    contentFilterManager.awaitLoaded()
+                    val visible = contentFilterManager.filterContent("live", allChannels) { it.categoryId }
+                    val idx = visible.indexOfFirst { it.streamId == streamId }
+                    val channel = visible.getOrNull(idx)
+                    if (channel == null && contentFilterManager.isFilteringActive) {
+                        refuseBlockedLink("live", streamId)
+                        return@launch
+                    }
                     if (channel != null) {
-                        com.ooustream.iptv.player.ChannelListHolder.channels = allChannels
+                        com.ooustream.iptv.player.ChannelListHolder.channels = visible
                         com.ooustream.iptv.player.ChannelListHolder.currentIndex = idx
                     }
                     val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
@@ -569,17 +621,24 @@ class MainActivity : FragmentActivity() {
             is DeepLinkTarget.Vod -> {
                 val streamId = target.streamId.toIntOrNull() ?: return
                 val streamUrl = contentRepository.buildVodStreamUrl(streamId, "mp4")
-                val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
-                    streamUrl = streamUrl,
-                    contentType = ContentType.VOD,
-                    streamId = target.streamId,
-                    streamName = "Movie ${target.streamId}"
-                )
-                val tx = supportFragmentManager.beginTransaction()
-                FragmentTransitions.apply(tx, TransitionDirection.PLAYER)
-                tx.replace(R.id.main_container, fragment)
-                    .addToBackStack(null)
-                    .commit()
+                lifecycleScope.launch {
+                    if (!vodLinkAllowed(streamId)) {
+                        refuseBlockedLink("vod", streamId)
+                        return@launch
+                    }
+                    val fragment = com.ooustream.iptv.player.PlayerLauncher.newInstance(
+                        streamUrl = streamUrl,
+                        contentType = ContentType.VOD,
+                        streamId = target.streamId,
+                        streamName = "Movie ${target.streamId}"
+                    )
+                    if (supportFragmentManager.isStateSaved) return@launch
+                    val tx = supportFragmentManager.beginTransaction()
+                    FragmentTransitions.apply(tx, TransitionDirection.PLAYER)
+                    tx.replace(R.id.main_container, fragment)
+                        .addToBackStack(null)
+                        .commit()
+                }
             }
             is DeepLinkTarget.PlayTest -> openPlayTest(target)
             is DeepLinkTarget.Series -> {

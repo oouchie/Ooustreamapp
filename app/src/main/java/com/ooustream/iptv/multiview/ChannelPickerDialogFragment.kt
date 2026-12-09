@@ -51,6 +51,13 @@ class ChannelPickerDialogFragment : DialogFragment() {
     @Inject
     lateinit var recentChannelsRepository: RecentChannelsRepository
 
+    /** The same parental filter Live TV uses. This picker used to read the provider's lists raw. */
+    @Inject
+    lateinit var contentFilterManager: com.ooustream.iptv.parental.ContentFilterManager
+
+    @Inject
+    lateinit var favoriteRemapper: com.ooustream.iptv.data.repository.FavoriteRemapper
+
     companion object {
         private const val ARG_SLOT_INDEX = "slot_index"
         // Same ids the Live TV rail uses — one spelling, one source of truth.
@@ -172,7 +179,7 @@ class ChannelPickerDialogFragment : DialogFragment() {
 
             try {
                 val categories = withContext(Dispatchers.IO) {
-                    contentRepository.getLiveCategories()
+                    contentFilterManager.filterCategories("live", contentRepository.getLiveCategories())
                 }
 
                 // Virtual categories first, then server categories
@@ -232,7 +239,12 @@ class ChannelPickerDialogFragment : DialogFragment() {
 
             try {
                 val channels = withContext(Dispatchers.IO) {
-                    contentRepository.getLiveStreams(categoryId)
+                    // Blocked categories are not listed, but filter the channels as well: the id
+                    // could be a stale one from before a block was set.
+                    if (contentFilterManager.isBlocked("live", categoryId)) emptyList()
+                    else contentFilterManager.filterContent(
+                        "live", contentRepository.getLiveStreams(categoryId)
+                    ) { it.categoryId }
                 }
 
                 val sortedChannels = channels.sortedBy { it.name }
@@ -268,7 +280,10 @@ class ChannelPickerDialogFragment : DialogFragment() {
 
             try {
                 val favorites = withContext(Dispatchers.IO) {
-                    favoriteRepository.getFavoritesListByType("live")
+                    if (contentFilterManager.isFilteringActive) favoriteRemapper.fillMissingCategories("live")
+                    contentFilterManager.filterSaved(
+                        "live", favoriteRepository.getFavoritesListByType("live")
+                    ) { it.categoryId }
                 }
 
                 val channels = favorites.map { fav ->
